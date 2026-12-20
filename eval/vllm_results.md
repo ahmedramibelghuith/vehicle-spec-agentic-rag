@@ -1,6 +1,9 @@
 # GPU-backed End-to-End Evaluation
 
-Run on 2026-09-10 with the supplied 852-page service manual and 637 indexed
+> **Historical results, pipeline 1.5.0.** These scores have not been measured again
+> with the current pipeline.
+
+Run on 2026-09-10 with the 852-page reference service manual and 637 indexed
 chunks.
 
 ## Runtime

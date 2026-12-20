@@ -1,6 +1,9 @@
 # Retrieval Evaluation Results
 
-Run on 2026-09-09 against the supplied 852-page manual, 637 structure-aware
+> **Historical results, pipeline 1.5.0.** These scores have not been measured again
+> with the current pipeline.
+
+Run on 2026-09-09 against the 852-page reference manual, 637 structure-aware
 chunks, and 30 manually verified gold questions. Retrieval metrics use the 29
 answerable questions; the unsupported question is evaluated by the extraction
 abstention metric when `--with-llm` is enabled.

@@ -1,8 +1,9 @@
 """Typed environment-backed settings for the synchronous application."""
 
+import re
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from vehicle_specs.chunking import ChunkingConfig
@@ -64,6 +65,30 @@ class AppSettings(BaseSettings):
     llm_max_output_tokens: int = Field(default=2048, ge=1)
     llm_request_timeout_seconds: float = Field(default=180, gt=0)
 
+    openai_api_key: SecretStr | None = Field(
+        default=None, validation_alias="OPENAI_API_KEY"
+    )
+    research_model: str = Field(default="gpt-5-mini", min_length=1)
+    research_domains: tuple[str, ...] = ("motorcraftservice.com", "nhtsa.gov")
+
+    @field_validator("research_domains")
+    @classmethod
+    def validate_research_domains(cls, domains: tuple[str, ...]) -> tuple[str, ...]:
+        pattern = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"
+        if not 1 <= len(domains) <= 100 or any(
+            not re.fullmatch(pattern, domain) for domain in domains
+        ):
+            raise ValueError(
+                "specify lowercase official hostnames without schemes or paths"
+            )
+        return tuple(dict.fromkeys(domains))
+
+    @property
+    def research_enabled(self) -> bool:
+        return bool(
+            self.openai_api_key and self.openai_api_key.get_secret_value().strip()
+        )
+
     def chunking_config(self) -> ChunkingConfig:
         """Build the validated chunker configuration."""
         return ChunkingConfig(
@@ -72,9 +97,19 @@ class AppSettings(BaseSettings):
         )
 
     def index_config(
-        self, *, path: Path | None = None, manual_id: str | None = None
+        self,
+        *,
+        path: Path | None = None,
+        manual_id: str | None = None,
+        source_pdf: Path | None = None,
     ) -> IndexConfig:
-        """Build the validated persistent-index configuration."""
+        """Build the validated persistent-index configuration.
+
+        The default index is checked against `pdf_path`. A caller selecting another
+        path supplies the PDF that it expects, when it knows one.
+        """
+        if path is None and manual_id is None:
+            source_pdf = source_pdf or self.pdf_path
         collection_name = self.collection_name
         if self.qdrant_url is not None and manual_id is not None:
             collection_name = f"{collection_name}__{manual_id}"
@@ -87,6 +122,8 @@ class AppSettings(BaseSettings):
             sparse_model=self.sparse_model,
             batch_size=self.embedding_batch_size,
             model_cache_path=self.model_cache_path,
+            chunking=self.chunking_config(),
+            source_pdf=source_pdf,
         )
 
     def retrieval_config(

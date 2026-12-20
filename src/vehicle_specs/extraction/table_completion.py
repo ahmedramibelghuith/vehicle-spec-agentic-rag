@@ -14,7 +14,8 @@ from .models import (
 )
 
 _TOKEN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-_NUMBER = re.compile(r"[+-]?(?:\d[\d,]*)(?:\.\d+)?")
+_RANGE = r"[+-]?\d[\d,]*(?:\.\d+)?(?:\s*[-\u2013]\s*\d[\d,]*(?:\.\d+)?)?"
+_NUMBER = re.compile(_RANGE)
 _AXES = frozenset({"front", "rear"})
 _TORQUE_INTENT = frozenset({"tighten", "tightened", "tightening", "torque"})
 _QUERY_NOISE = frozenset(
@@ -56,7 +57,7 @@ _CAPACITY_NOISE = frozenset(
     }
 ).union(_CAPACITY_INTENT)
 _MEASUREMENT = re.compile(
-    r"(?<![\w.])(?P<value>[+-]?(?:\d[\d,]*)(?:\.\d+)?)\s*"
+    rf"(?<![\w.])(?P<value>{_RANGE})\s*"
     r"(?P<unit>[A-Za-zµμ°%][A-Za-z0-9µμ°%./·-]*)"
 )
 _DIMENSION_INTENT = frozenset(

@@ -7,7 +7,12 @@ from langchain_qdrant.sparse_embeddings import SparseEmbeddings
 from pydantic import BaseModel, ConfigDict, Field
 
 from vehicle_specs.chunking import ChunkingConfig, iter_chunks, write_chunks_jsonl
-from vehicle_specs.indexing import IndexBuildResult, IndexConfig, build_index
+from vehicle_specs.indexing import (
+    IndexBuildResult,
+    IndexConfig,
+    build_index,
+    fingerprint_pdf,
+)
 from vehicle_specs.pdf import (
     assess_pages,
     iter_clean_page_records,
@@ -51,7 +56,11 @@ def ingest_pdf(
     chunk_output = Path(chunks_path)
     quality_output = Path(page_quality_path)
 
+    chunking = chunking_config or index_config.chunking
+    source_sha256 = fingerprint_pdf(source_path)
     pages = tuple(iter_clean_page_records(source_path))
+    if fingerprint_pdf(source_path) != source_sha256:
+        raise RuntimeError(f"PDF changed while it was being read: {source_path}")
     write_page_records_jsonl(pages, page_output)
 
     qualities = assess_pages(pages)
@@ -61,15 +70,18 @@ def ingest_pdf(
         iter_chunks(
             iter_contextual_pages(pages),
             source=source_path.name,
-            config=chunking_config,
+            config=chunking,
         )
     )
     write_chunks_jsonl(chunks, chunk_output)
 
     index_result = build_index(
         chunks,
-        index_config,
+        index_config.model_copy(
+            update={"chunking": chunking, "source_pdf": source_path}
+        ),
         rebuild=rebuild,
+        source_sha256=source_sha256,
         dense_embeddings=dense_embeddings,
         sparse_embeddings=sparse_embeddings,
     )

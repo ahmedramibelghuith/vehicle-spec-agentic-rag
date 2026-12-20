@@ -19,20 +19,23 @@ method.
 ```mermaid
 flowchart TB
     accTitle: Vehicle specification retrieval and extraction
-    accDescr: Manuals are indexed in Qdrant. CLI, Streamlit, and FastAPI share vehicle-scoped search, extraction, and evidence validation.
+    accDescr: Manuals are indexed in Qdrant. CLI, Streamlit, and FastAPI share hybrid search, reranking, extraction, and evidence validation. A failed validation is retried once, then returns passages without an answer.
 
-    PDF["Service manual PDF"] --> Ingest["Parse and index"]
-    Ingest -->|Store chunks| Qdrant[("Qdrant<br/>One collection per manual")]
-    Client["CLI / Streamlit / FastAPI"] --> Query["QueryService<br/>Search selected manual and rank evidence"]
+    PDF["Service manual PDF"] --> Ingest["Parse, chunk, and index"]
+    Ingest -->|Store chunks| Qdrant[("Qdrant<br/>One index per manual")]
+    Client["CLI / Streamlit / FastAPI"] --> Query["QueryService<br/>Hybrid search and reranking"]
     Qdrant -->|Manual passages| Query
     Query --> LLM["vLLM<br/>Extract structured claims"]
-    LLM --> Validate["Validate evidence"]
-    Validate --> Result["Response<br/>Specification and citation"]
+    LLM --> Validate{"Evidence supports<br/>every claim?"}
+    Validate -->|Yes| Result["Specification and citation"]
+    Validate -->|"No, first attempt"| Retry["One retry with<br/>a stricter prompt"]
+    Retry --> Validate
+    Validate -->|"No, after retry"| Review["Unverified<br/>Passages for review"]
 
     classDef neutral fill:#f8fafc,stroke:#64748b,color:#0f172a
     classDef blue fill:#eff6ff,stroke:#64748b,color:#0f172a
     classDef mint fill:#ecfdf5,stroke:#64748b,color:#0f172a
-    class PDF,Client,Ingest,LLM,Validate neutral
+    class PDF,Client,Ingest,LLM,Validate,Retry,Review neutral
     class Qdrant,Query blue
     class Result mint
 ```
@@ -83,7 +86,6 @@ An abbreviated structured response for the fictional specification looks like th
 {
   "status": "found",
   "validation": "passed",
-  "confidence": 0.85,
   "results": [{
     "component": "Atlas front module fastener",
     "spec_type": "torque",
@@ -183,9 +185,13 @@ host ingestion, retrieval, and evaluation. Then query the full pipeline:
 ```bash
 uv run vehicle-specs query \
   "Torque for front brake caliper guide pin bolts" \
-  --rerank \
   --output human
 ```
+
+`query` reranks by default, as the UI and API do. Use `--no-rerank` to skip it.
+`retrieve` and `evaluate` rerank only with `--rerank`, so that configurations can be
+compared. The entry points share one pipeline and give comparable results when they
+use the same settings.
 
 Use `docker compose --profile cli run --rm app <command>` to run the same CLI in
 Docker. If the host user is not UID/GID `1000:1000`, set `LOCAL_UID` and
@@ -217,10 +223,17 @@ PDF paths are resolved from the catalog file. The catalog and PDFs remain local.
 uv run vehicle-specs catalog
 uv run vehicle-specs ingest --manual taos-2023
 uv run vehicle-specs retrieve "brake caliper torque" --manual taos-2023
-uv run vehicle-specs query "brake caliper torque" --manual taos-2023 --rerank
+uv run vehicle-specs query "brake caliper torque" --manual taos-2023
 ```
 
 Build each manual once. Use `--rebuild` with ingestion after replacing its PDF.
+Each index records a SHA-256 fingerprint of its PDF and the chunking settings. Queries
+stop with an error when the configured PDF or settings no longer match, for both the
+default index and catalog manuals. A rebuild is verified before it replaces the old
+index. Keep the PDF available, because it is needed for this check. An index opened
+with `--index-path` has no configured PDF, so only its settings are checked. Indexes
+built before this check existed must be rebuilt once.
+
 Each manual has its own Qdrant collection on the server or its own embedded
 index when running with local storage. In Streamlit, select the vehicle manual before searching. To build an
 index in Docker, use `docker compose --profile cli run --rm app ingest --manual
@@ -246,12 +259,47 @@ in-flight queries, and validation outcomes. Metrics use fixed outcome labels.
 
 If a claim fails evidence validation, the pipeline tries once using a stricter
 prompt. A successful retry returns verified results with `validation: recovered`.
-If the retry cannot verify a claim, the response is `ambiguous` with
-`validation: unverified`, no specification claims, and manual passages for review.
 
-The evidence confidence score combines validation, the cited passage's ranking, and
-agreement from passages on distinct pages. It is a heuristic on a 0 to 1 scale.
-Responses without verified specification claims have confidence 0.
+| Status | Meaning |
+|---|---|
+| `found` | One verified specification |
+| `ambiguous` | Several verified specifications match the question |
+| `not_found` | No supported match in the retrieved passages |
+| `unverified` | Claims failed the evidence check twice; passages are returned for review |
+
+`ranking_score` is a diagnostic from 0 to 1 that combines the cited passage's ranking
+and repetition on other pages. It is not a probability that the answer is correct.
+
+### Find official sources for a missing manual
+
+Set `OPENAI_API_KEY` in your environment or local `.env` file to enable
+this optional search. It uses OpenAI's Responses API with web search and sends
+only the vehicle details and question you enter. Local manual queries continue
+to use the local pipeline. The default official domains are Ford Motorcraft
+Service and NHTSA. Set `VEHICLE_SPECS_RESEARCH_DOMAINS` to a JSON list of
+approved hostnames to add other manufacturers.
+
+```bash
+uv run vehicle-specs official-sources "Where is the charging system service bulletin?" \
+  --make Ford --model "Mustang Mach-E" --year 2023 --market US
+```
+
+In Streamlit, open **No manual for your vehicle? Search official sources**.
+API clients can call `POST /v1/official-sources` with `query`, `make`, `model`,
+`year`, and optional `variant` and `market`. Use this endpoint separately from
+`/v1/query` when the selected vehicle has no local manual. For source discovery
+alone, start the API directly with `uv run uvicorn vehicle_specs.api:app --port 8080`.
+
+The search returns official-domain document links and research notes for review.
+External results use `unverified` or `not_found`. They do not enter the local
+catalog or become verified specification answers.
+
+### Rebuild indexes after upgrading
+
+The index format now stores the text contributed by each PDF page. Rebuild each
+existing index once with `vehicle-specs ingest --rebuild`. Use `--manual <id>`
+for each catalog entry or repeat the original `--pdf` and `--index-path` options
+for a standalone index.
 
 ### Run the checks
 
@@ -272,6 +320,10 @@ fixtures. GitHub Actions runs Ruff, mypy, and pytest on pushes and pull requests
 The 852-page reference manual produced 637 structure-aware chunks, including 100
 table chunks. The evaluation set contains 30 manually verified questions: 29
 answerable cases and one unsupported case.
+
+> **Historical results, pipeline 1.5.0.** The scores below predate the current
+> evidence validation, retry, and index format in pipeline 1.7.0. They have not been
+> measured again with the current version.
 
 ### Retrieval
 
@@ -335,3 +387,6 @@ as a general benchmark for every automotive manual.
 
 The project's original code is available under the [MIT License](LICENSE).
 Vehicle manuals and third-party material remain subject to their own terms.
+The current PDF backend is [PyMuPDF](https://pymupdf.readthedocs.io/en/latest/about.html#license-and-copyright),
+which is available under AGPL or a commercial license. Review those terms before
+redistributing a build that bundles it.

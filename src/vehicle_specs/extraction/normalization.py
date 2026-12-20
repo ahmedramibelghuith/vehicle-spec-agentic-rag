@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from vehicle_specs.retrieval import RetrievalHit
 
 from .evidence import ResolvedTableRow, resolve_table_row
+from .grounding import component_fits_row
 from .models import (
     AlternateValue,
     CandidateExtraction,
@@ -14,7 +15,9 @@ from .models import (
 )
 
 _IMMEDIATE_UNIT = re.compile(r"(?P<unit>(?:[A-Za-zµμ°%][A-Za-z0-9µμ°%./·-]*))")
-_NUMERIC_PREFIX = re.compile(r"^\s*(?P<value>[+-]?(?:\d[\d,]*)(?:\.\d+)?)")
+_NUMERIC_PREFIX = re.compile(
+    r"^\s*(?P<value>[+-]?\d[\d,]*(?:\.\d+)?(?:\s*[-\u2013]\s*\d[\d,]*(?:\.\d+)?)?)"
+)
 _WORD_TOKEN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _GENERIC_FIRST_COLUMN_HEADERS = frozenset(
     {"description", "item", "part name", "specification", "value"}
@@ -153,7 +156,7 @@ def normalize_table_fields(
     for result in candidate.results:
         hit = retrieved_by_id.get(result.source.chunk_id)
         row = resolve_table_row(result, hit, query) if hit is not None else None
-        if row is None:
+        if hit is None or row is None:
             normalized_results.append(result)
             continue
 
@@ -163,7 +166,10 @@ def normalize_table_fields(
             continue
 
         value_column = value_columns[0]
-        component = _canonical_component(row, value_column, result.component)
+        component = result.component
+        # Keep a conflicting name so that evidence validation can reject it.
+        if component_fits_row(component, row, hit):
+            component = _canonical_component(row, value_column, component)
         value = result.value
         unit = result.unit
         alternate_values = result.alternate_values

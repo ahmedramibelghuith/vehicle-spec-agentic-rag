@@ -5,6 +5,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ExtractionStatus = Literal["found", "ambiguous", "not_found"]
+ResponseStatus = Literal["found", "ambiguous", "not_found", "unverified"]
 SpecType = Literal[
     "torque",
     "capacity",
@@ -166,13 +167,30 @@ class RetrievedEvidence(BaseModel):
     text: str
 
 
-class ExtractionResponse(ExtractionDraft):
-    """Public response with evidence, confidence, and reproducibility metadata."""
+class ExtractionResponse(BaseModel):
+    """Public response with evidence, validation, and reproducibility metadata."""
 
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        str_strip_whitespace=True,
+    )
+
+    status: ResponseStatus
+    results: tuple[SpecificationResult, ...] = ()
+    clarification: str | None = Field(default=None, min_length=1)
     model_name: str = Field(min_length=1)
     prompt_version: str = Field(min_length=1)
     pipeline_version: str = Field(min_length=1)
-    confidence: float = Field(default=0.0, ge=0, le=1)
+    ranking_score: float = Field(
+        default=0.0,
+        ge=0,
+        le=1,
+        description=(
+            "Diagnostic score for how strongly the cited passages ranked. It is not "
+            "a probability that the answer is correct."
+        ),
+    )
     validation: Literal["passed", "recovered", "unverified", "not_applicable"] = (
         "not_applicable"
     )
@@ -180,17 +198,16 @@ class ExtractionResponse(ExtractionDraft):
 
     @model_validator(mode="after")
     def validate_public_response(self) -> Self:
-        if self.validation == "unverified":
+        if (self.status == "unverified") != (self.validation == "unverified"):
+            raise ValueError("unverified status and validation must agree")
+        if self.status == "unverified":
             if (
-                self.status != "ambiguous"
-                or self.results
-                or self.clarification is None
+                self.results
+                or self.clarification is not None
                 or not self.retrieved_evidence
-                or self.confidence != 0
+                or self.ranking_score != 0
             ):
-                raise ValueError(
-                    "unverified responses require only evidence and clarification"
-                )
+                raise ValueError("unverified responses contain only evidence")
         else:
             CandidateExtraction(
                 status=self.status,

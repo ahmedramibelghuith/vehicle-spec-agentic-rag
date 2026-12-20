@@ -4,6 +4,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -15,6 +16,7 @@ from qdrant_client import QdrantClient, models
 from vehicle_specs.chunking.models import TextChunk
 
 from .embeddings import FastEmbedDenseEmbeddings, FastEmbedSparseEmbeddings
+from .fingerprint import fingerprint_pdf
 from .models import (
     INDEX_FORMAT_VERSION,
     IndexBuildResult,
@@ -36,6 +38,11 @@ def chunk_metadata(
         "pdf_pages": list(chunk.pdf_pages),
         "pipeline_versions": pipeline_versions.model_dump(mode="json"),
     }
+
+    if chunk.page_text:
+        metadata["page_text"] = {
+            str(page): text for page, text in chunk.page_text.items()
+        }
 
     if chunk.section is not None:
         metadata.update(
@@ -83,6 +90,10 @@ class IndexNotFoundError(FileNotFoundError):
 
 class IndexCompatibilityError(RuntimeError):
     """Raised when persisted index settings do not match runtime settings."""
+
+
+class IndexStaleError(IndexCompatibilityError):
+    """Raised when an index was not built from the configured PDF."""
 
 
 class IndexIntegrityError(RuntimeError):
@@ -163,6 +174,7 @@ def _manifest_for(
     *,
     dense_dimension: int,
     chunk_count: int,
+    source_sha256: str | None,
 ) -> IndexManifest:
     return IndexManifest(
         collection_name=config.collection_name,
@@ -173,16 +185,58 @@ def _manifest_for(
         dense_dimension=dense_dimension,
         chunk_count=chunk_count,
         pipeline_versions=config.pipeline_versions,
+        chunking=config.chunking,
+        source_sha256=source_sha256,
     )
 
 
-def _read_manifest(client: QdrantClient, config: IndexConfig) -> IndexManifest:
-    if not client.collection_exists(config.collection_name):
-        raise IndexNotFoundError(
-            f"Qdrant collection does not exist: {config.collection_name}"
-        )
+def _alias_target(client: QdrantClient, name: str) -> str | None:
+    return next(
+        (
+            alias.collection_name
+            for alias in client.get_aliases().aliases
+            if alias.alias_name == name
+        ),
+        None,
+    )
 
-    metadata = client.get_collection(config.collection_name).config.metadata
+
+def _find_collection(client: QdrantClient, name: str) -> str | None:
+    """Return the collection serving a name, directly or through its alias."""
+    target = _alias_target(client, name)
+    if target is not None:
+        return target
+    return name if client.collection_exists(name) else None
+
+
+def _activate_collection(
+    client: QdrantClient, name: str, replacement: str, previous: str | None
+) -> None:
+    """Point the public name at a verified build, then remove the previous one."""
+    operations: list[models.AliasOperations] = []
+    if previous == name:
+        # Indexes built before aliases were used occupy the public name itself.
+        client.delete_collection(name)
+    elif previous is not None:
+        operations.append(
+            models.DeleteAliasOperation(
+                delete_alias=models.DeleteAlias(alias_name=name)
+            )
+        )
+    operations.append(
+        models.CreateAliasOperation(
+            create_alias=models.CreateAlias(
+                collection_name=replacement, alias_name=name
+            )
+        )
+    )
+    client.update_collection_aliases(change_aliases_operations=operations)
+    if previous is not None and previous != name:
+        client.delete_collection(previous)
+
+
+def _read_manifest(client: QdrantClient, collection: str) -> IndexManifest:
+    metadata = client.get_collection(collection).config.metadata
     if metadata is None:
         raise IndexCompatibilityError(
             "collection has no index manifest; rebuild it with this pipeline"
@@ -195,7 +249,7 @@ def _read_manifest(client: QdrantClient, config: IndexConfig) -> IndexManifest:
             "collection index manifest is invalid; rebuild it with this pipeline"
         ) from error
 
-    stored_count = client.count(config.collection_name, exact=True).count
+    stored_count = client.count(collection, exact=True).count
     if stored_count != manifest.chunk_count:
         raise IndexIntegrityError(
             f"collection contains {stored_count} points but manifest expects "
@@ -213,6 +267,7 @@ def _validate_manifest(config: IndexConfig, manifest: IndexManifest) -> None:
         "dense_vector_name": config.dense_vector_name,
         "sparse_vector_name": config.sparse_vector_name,
         "pipeline_versions": config.pipeline_versions,
+        "chunking": config.chunking,
     }
     mismatches = [
         name
@@ -224,6 +279,37 @@ def _validate_manifest(config: IndexConfig, manifest: IndexManifest) -> None:
             "index is incompatible in "
             f"{', '.join(mismatches)}; rebuild the collection explicitly"
         )
+    _validate_source(config, manifest)
+
+
+def _validate_source(config: IndexConfig, manifest: IndexManifest) -> None:
+    if config.source_pdf is None:
+        return
+    try:
+        current = fingerprint_pdf(config.source_pdf)
+    except OSError as error:
+        raise IndexStaleError(
+            f"cannot read the configured PDF to verify the index: {config.source_pdf}"
+        ) from error
+    if manifest.source_sha256 != current:
+        raise IndexStaleError(
+            f"index was not built from the current contents of {config.source_pdf}; "
+            "ingest it again with --rebuild"
+        )
+
+
+def _open_collection(
+    client: QdrantClient, config: IndexConfig
+) -> tuple[str, IndexManifest]:
+    """Resolve one physical collection so that a concurrent switch cannot mix two."""
+    collection = _find_collection(client, config.collection_name)
+    if collection is None:
+        raise IndexNotFoundError(
+            f"Qdrant collection does not exist: {config.collection_name}"
+        )
+    manifest = _read_manifest(client, collection)
+    _validate_manifest(config, manifest)
+    return collection, manifest
 
 
 def _open_client(config: IndexConfig) -> QdrantClient:
@@ -241,9 +327,7 @@ def read_index_manifest(config: IndexConfig) -> IndexManifest:
     """Read and verify the manifest from a closed-and-reopenable local index."""
     client = _open_client(config)
     try:
-        manifest = _read_manifest(client, config)
-        _validate_manifest(config, manifest)
-        return manifest
+        return _open_collection(client, config)[1]
     finally:
         client.close()
 
@@ -253,10 +337,11 @@ def build_index(
     config: IndexConfig,
     *,
     rebuild: bool = False,
+    source_sha256: str | None = None,
     dense_embeddings: Embeddings | None = None,
     sparse_embeddings: SparseEmbeddings | None = None,
 ) -> IndexBuildResult:
-    """Build a fresh dense-plus-BM25 index and close it before returning."""
+    """Build and verify a new index before it replaces an existing one."""
     unique_chunks, input_count, duplicate_count = _deduplicate_chunks(chunks)
     dense = dense_embeddings or _create_dense_embeddings(config)
     sparse = sparse_embeddings or _create_sparse_embeddings(config)
@@ -268,24 +353,25 @@ def build_index(
         config,
         dense_dimension=dense_dimension,
         chunk_count=len(unique_chunks),
+        source_sha256=source_sha256,
     )
     documents = chunks_to_documents(unique_chunks, config.pipeline_versions)
 
     index_path = Path(config.path)
     client = _open_client(config)
-    created_collection = False
+    building = f"{config.collection_name}__build_{uuid4().hex}"
+    activated = False
 
     try:
-        if client.collection_exists(config.collection_name):
-            if not rebuild:
-                raise IndexAlreadyExistsError(
-                    f"Qdrant collection already exists: {config.collection_name}; "
-                    "pass rebuild=True to replace it"
-                )
-            client.delete_collection(config.collection_name)
+        previous = _find_collection(client, config.collection_name)
+        if previous is not None and not rebuild:
+            raise IndexAlreadyExistsError(
+                f"Qdrant collection already exists: {config.collection_name}; "
+                "pass rebuild=True to replace it"
+            )
 
         client.create_collection(
-            collection_name=config.collection_name,
+            collection_name=building,
             vectors_config={
                 config.dense_vector_name: models.VectorParams(
                     size=dense_dimension,
@@ -299,11 +385,9 @@ def build_index(
             },
             metadata=manifest.model_dump(mode="json"),
         )
-        created_collection = True
-
         vector_store = QdrantVectorStore(
             client=client,
-            collection_name=config.collection_name,
+            collection_name=building,
             embedding=dense,
             sparse_embedding=sparse,
             retrieval_mode=RetrievalMode.HYBRID,
@@ -319,17 +403,19 @@ def build_index(
             wait=True,
         )
 
-        stored_count = client.count(config.collection_name, exact=True).count
-        if stored_count != len(documents):
-            raise IndexIntegrityError(
-                f"Qdrant stored {stored_count} of {len(documents)} chunks"
-            )
-    except Exception:
-        if created_collection and client.collection_exists(config.collection_name):
-            client.delete_collection(config.collection_name)
-        raise
+        if _read_manifest(client, building) != manifest:
+            raise IndexIntegrityError("stored index manifest differs from the build")
+        _activate_collection(client, config.collection_name, building, previous)
+        activated = True
     finally:
-        client.close()
+        try:
+            if not activated and (
+                _alias_target(client, config.collection_name) != building
+                and client.collection_exists(building)
+            ):
+                client.delete_collection(building)
+        finally:
+            client.close()
 
     return IndexBuildResult(
         path=index_path,
@@ -349,8 +435,7 @@ def open_index(
     """Open a compatible index as a LangChain store and always release its lock."""
     client = _open_client(config)
     try:
-        manifest = _read_manifest(client, config)
-        _validate_manifest(config, manifest)
+        collection, _ = _open_collection(client, config)
 
         dense = dense_embeddings or _create_dense_embeddings(config)
         sparse = sparse_embeddings or _create_sparse_embeddings(config)
@@ -359,7 +444,7 @@ def open_index(
 
         yield QdrantVectorStore(
             client=client,
-            collection_name=config.collection_name,
+            collection_name=collection,
             embedding=dense,
             sparse_embedding=sparse,
             retrieval_mode=RetrievalMode.HYBRID,

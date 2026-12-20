@@ -38,6 +38,7 @@ class TextChunk(BaseModel):
     kind: ChunkKind
     text: str = Field(min_length=1)
     pdf_pages: tuple[int, ...] = Field(min_length=1)
+    page_text: dict[int, str] = Field(default_factory=dict)
     section: SectionContext | None = None
 
     @field_validator("pdf_pages")
@@ -51,6 +52,8 @@ class TextChunk(BaseModel):
 
     @model_validator(mode="after")
     def validate_section_origin(self) -> Self:
+        if self.page_text and self.page_text.keys() != set(self.pdf_pages):
+            raise ValueError("page_text must cover exactly the listed PDF pages")
         if self.section and self.section.start_pdf_page > self.pdf_pages[0]:
             raise ValueError("section context cannot start after chunk content")
         return self

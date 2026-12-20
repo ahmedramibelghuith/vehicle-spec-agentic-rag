@@ -7,25 +7,30 @@ deployment and the validation retry.
 ## Service map
 
 Use the service map when explaining which parts run together in Docker
-Compose. Blue identifies shared services and mint identifies monitoring.
+Compose. Blue identifies shared services. The Prometheus scraper is optional and is
+not part of the Compose project.
 
 ```mermaid
 flowchart TB
     accTitle: Docker Compose services for vehicle specifications
-    accDescr: The indexer ingests PDFs into Qdrant. FastAPI and Streamlit share Qdrant and vLLM, and Prometheus can scrape FastAPI.
+    accDescr: The indexer ingests PDFs into Qdrant. FastAPI, Streamlit, and the CLI share Qdrant and vLLM. An optional Prometheus scraper outside Compose can read FastAPI metrics.
 
-    Docs["Service manual PDFs"] --> Indexer["Indexer"]
-    Indexer -->|Writes collections| Qdrant[("Qdrant")]
-    FastAPI["FastAPI"] -->|Searches| Qdrant
-    Streamlit["Streamlit"] -->|Searches| Qdrant
-    FastAPI -->|Requests extraction| VLLM["vLLM"]
-    Streamlit -->|Requests extraction| VLLM
-    Monitor["Prometheus scraper"] -->|Reads metrics| FastAPI
+    Docs["Service manual PDFs"] --> Indexer
+    subgraph Compose["Docker Compose"]
+        Indexer["Indexer"] -->|Writes collections| Qdrant[("Qdrant")]
+        CLI["CLI"] -->|Searches| Qdrant
+        FastAPI["FastAPI"] -->|Searches| Qdrant
+        Streamlit["Streamlit"] -->|Searches| Qdrant
+        CLI -->|Requests extraction| VLLM["vLLM"]
+        FastAPI -->|Requests extraction| VLLM
+        Streamlit -->|Requests extraction| VLLM
+    end
+    Monitor["Prometheus scraper<br/>optional, external"] -.->|Reads metrics| FastAPI
 
     classDef neutral fill:#f8fafc,stroke:#64748b,color:#0f172a
     classDef blue fill:#eff6ff,stroke:#64748b,color:#0f172a
     classDef mint fill:#ecfdf5,stroke:#64748b,color:#0f172a
-    class Docs,Indexer,FastAPI,Streamlit neutral
+    class Docs,Indexer,CLI,FastAPI,Streamlit neutral
     class Qdrant,VLLM blue
     class Monitor mint
 ```
@@ -57,9 +62,9 @@ sequenceDiagram
         Service->>Service: Validate cited claims
     end
     alt Verified claims
-        Service-->>Caller: Specifications, confidence and citations
+        Service-->>Caller: Specifications and citations
     else Retry cannot verify a claim
-        Service-->>Caller: Ambiguous response with evidence
+        Service-->>Caller: Unverified, with passages for review
     else No supported result on the first attempt
         Service-->>Caller: Not found
     end

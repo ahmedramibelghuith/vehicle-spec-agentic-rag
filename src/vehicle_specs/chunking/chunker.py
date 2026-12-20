@@ -354,12 +354,16 @@ def _build_article_chunks(
 
     for ordinal, draft in enumerate(_article_drafts(pages, config), start=1):
         text = f"{prefix}\n\n{draft.text}" if prefix else draft.text
+        by_page: dict[int, list[str]] = {}
+        for block in draft.blocks:
+            by_page.setdefault(block.pdf_page, []).append(block.text)
         yield TextChunk(
             chunk_id=_chunk_id(source, context, draft, ordinal),
             source=source,
             kind=draft.kind,
             text=text,
             pdf_pages=draft.pdf_pages,
+            page_text={page: "\n\n".join(items) for page, items in by_page.items()},
             section=context,
         )
 

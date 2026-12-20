@@ -24,7 +24,7 @@ SECTIONS = (
 def create_manual(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with pymupdf.open() as document:
-        document.set_metadata({"title": "Fable M1 synthetic workshop manual"})
+        document.set_metadata({"title": "Demo M1 synthetic workshop manual"})
         for section, title, component, specification in SECTIONS:
             page = document.new_page()
             page.insert_text(
@@ -34,7 +34,7 @@ def create_manual(path: Path) -> None:
             page.insert_text((54, 126), f"{component}: {specification}")
             page.insert_text(
                 (54, 760),
-                "Fable M1 fictional demo. Values are invented for software testing.",
+                "Demo M1 fictional demo. Values are invented for software testing.",
                 fontsize=9,
             )
         document.save(path)

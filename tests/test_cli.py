@@ -17,13 +17,14 @@ from vehicle_specs.pipeline import PipelineRun, VehicleSpecificationPipeline
 from vehicle_specs.retrieval import RetrievalFilters, RetrievalHit
 
 runner = CliRunner()
+GUIDE_PIN_TABLE = "| Item | Nm |\n| --- | --- |\n| Brake caliper guide pin bolts | 37 |"
 
 
 def make_hit() -> RetrievalHit:
     return RetrievalHit(
         point_id=1,
         chunk_id="front-guide-pin",
-        text="Brake caliper guide pin bolts | 37 | Nm",
+        text=GUIDE_PIN_TABLE,
         source="manual.pdf",
         kind="table",
         pdf_pages=(636,),
@@ -82,7 +83,7 @@ class FakeExtractor:
                         chunk_id="front-guide-pin",
                         pdf_page=636,
                         section_id="206-03",
-                        evidence="Brake caliper guide pin bolts | 37 | Nm",
+                        evidence=GUIDE_PIN_TABLE,
                     ),
                 ),
             ),
@@ -151,7 +152,15 @@ def test_query_command_runs_validation_and_can_include_debug_context(
     assert payload["retrieved"][0]["pdf_pages"] == [636]
     assert FakeRetriever.last_config.context_k == 5
     assert FakeRetriever.last_filters == RetrievalFilters(section_ids=("206-03",))
+    assert captured["rerank"] is True
+
+    plain = runner.invoke(
+        cli.app, ["query", "guide pin torque", "--no-rerank", "--output", "human"]
+    )
+    assert plain.exit_code == 0
     assert captured["rerank"] is False
+    assert "Evidence: verified" in plain.stdout
+    assert "%" not in plain.stdout
 
 
 def test_environment_settings_can_redirect_artifact_paths(

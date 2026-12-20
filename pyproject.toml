@@ -3,7 +3,7 @@ name = "vehicle-spec-extraction"
 version = "0.1.0"
 description = "Evidence-backed vehicle specification extraction from service manuals"
 readme = "README.md"
-authors = [{ name = "Ahmed rami Belghuith" }]
+authors = [{ name = "Ahmed Rami Belghuith" }]
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
@@ -13,6 +13,7 @@ dependencies = [
     "langchain-core>=1.6.2",
     "langchain-openai>=1.1.0",
     "langchain-qdrant>=1.1.0",
+    "openai>=3.11,<4",
     "prometheus-client>=0.21,<1",
     "pydantic>=2.13.5",
     "pydantic-settings>=2.15.0",

@@ -81,6 +81,8 @@ def test_chunks_never_cross_article_boundaries_and_keep_context() -> None:
     assert len(chunks) == 2
     assert chunks[0].section == first_context
     assert chunks[0].pdf_pages == (1, 2)
+    assert chunks[0].page_text.keys() == {1, 2}
+    assert chunks[0].page_text[1] != chunks[0].page_text[2]
     assert chunks[1].section == second_context
     assert chunks[1].pdf_pages == (3,)
     assert "Article: Brake Caliper" in chunks[0].text

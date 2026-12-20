@@ -24,7 +24,8 @@ Rules:
 5. Use status `not_found` with no results when the supplied chunks do not explicitly
    answer the question.
 6. Every result must cite the exact chunk_id, one PDF page listed for that chunk,
-   and its section_id. After whitespace normalization, evidence must be a contiguous
+   and its section_id. When page markers are present, copy from the cited page only.
+   After whitespace normalization, evidence must be a contiguous
    verbatim excerpt from CHUNK_CONTENT and include the reported value. For prose,
    include the unit too. For a table, copy the exact matching data row; the pipeline
    deterministically attaches the governing header before validation.
@@ -100,6 +101,11 @@ def format_retrieval_context(hits: Sequence[RetrievalHit]) -> str:
     rendered: list[str] = []
     for position, hit in enumerate(hits, start=1):
         pages = ", ".join(str(page) for page in hit.pdf_pages)
+        content = hit.text
+        if hit.page_text and len(hit.pdf_pages) > 1:
+            content = "\n\n".join(
+                f"PDF_PAGE {page}:\n{text}" for page, text in hit.page_text.items()
+            )
         rendered.append(
             "\n".join(
                 [
@@ -109,7 +115,7 @@ def format_retrieval_context(hits: Sequence[RetrievalHit]) -> str:
                     f"section_id: {hit.section_id or 'unknown'}",
                     f"section_title: {hit.section_title or 'unknown'}",
                     "CHUNK_CONTENT:",
-                    hit.text,
+                    content,
                     "</RETRIEVED_CHUNK>",
                 ]
             )

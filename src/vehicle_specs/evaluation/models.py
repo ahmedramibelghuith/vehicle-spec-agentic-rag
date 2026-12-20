@@ -4,7 +4,12 @@ from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from vehicle_specs.extraction import ExtractionResponse, ExtractionStatus, SpecType
+from vehicle_specs.extraction import (
+    ExtractionResponse,
+    ExtractionStatus,
+    ResponseStatus,
+    SpecType,
+)
 
 
 class GoldSpecification(BaseModel):
@@ -75,6 +80,7 @@ class ExtractionMetrics(BaseModel):
     evaluated_queries: int = Field(ge=0)
     expected_result_count: int = Field(ge=0)
     returned_result_count: int = Field(ge=0)
+    unverified_responses: int = Field(default=0, ge=0)
     status_accuracy: float = Field(ge=0, le=1)
     ambiguity_accuracy: float = Field(ge=0, le=1)
     abstention_accuracy: float = Field(ge=0, le=1)
@@ -104,7 +110,7 @@ class ExtractionCaseEvaluation(BaseModel):
 
     query: str = Field(min_length=1)
     expected_status: ExtractionStatus
-    actual_status: ExtractionStatus | None = None
+    actual_status: ResponseStatus | None = None
     expected_result_count: int = Field(ge=0)
     returned_result_count: int = Field(ge=0)
     exact_result_count: int = Field(ge=0)

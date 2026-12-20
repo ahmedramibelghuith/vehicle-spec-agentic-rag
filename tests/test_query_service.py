@@ -214,10 +214,11 @@ def test_invalid_claim_retries_once_then_returns_only_supported_output(
     if retry_succeeds:
         assert response.validation == "recovered"
         assert response.results[0].value == "8"
-        assert 0 < response.confidence < 1
+        assert 0 < response.ranking_score < 1
     else:
         assert response.validation == "unverified"
-        assert response.status == "ambiguous"
+        assert response.status == "unverified"
+        assert response.clarification is None
         assert response.results == ()
-        assert response.confidence == 0
+        assert response.ranking_score == 0
         assert response.retrieved_evidence[0].text == make_hit().text

@@ -25,7 +25,7 @@ from vehicle_specs.extraction.models import CandidateExtraction, RetrievedEviden
 from vehicle_specs.retrieval import RetrievalFilters, RetrievalHit
 
 LOGGER = logging.getLogger(__name__)
-PIPELINE_VERSION = "1.6.0"
+PIPELINE_VERSION = "1.7.0"
 
 
 class Retriever(Protocol):
@@ -49,7 +49,10 @@ class PipelineRun(BaseModel):
     retrieved: tuple[RetrievalHit, ...]
 
 
-def _confidence(candidate: CandidateExtraction, hits: Sequence[RetrievalHit]) -> float:
+def _ranking_score(
+    candidate: CandidateExtraction, hits: Sequence[RetrievalHit]
+) -> float:
+    """Summarize passage ranking and repetition for diagnostics, not correctness."""
     scores: list[float] = []
     for result in candidate.results:
         evidence = " ".join(result.source.evidence.casefold().split())
@@ -68,7 +71,7 @@ def _confidence(candidate: CandidateExtraction, hits: Sequence[RetrievalHit]) ->
             ):
                 agreeing += 1
                 seen_pages.update(pages)
-        scores.append(0.55 + 0.30 * rank_score + 0.15 * min(agreeing, 2) / 2)
+        scores.append(0.8 * rank_score + 0.2 * min(agreeing, 2) / 2)
     return round(min(scores, default=0.0), 3)
 
 
@@ -113,7 +116,7 @@ class VehicleSpecificationPipeline:
                 model_name=self.extractor.model_name,
                 prompt_version=self.extractor.prompt_version,
                 pipeline_version=PIPELINE_VERSION,
-                confidence=_confidence(candidate, hits),
+                ranking_score=_ranking_score(candidate, hits),
                 validation="passed" if candidate.results else "not_applicable",
             )
         return PipelineRun(query=query, response=response, retrieved=tuple(hits))
@@ -139,13 +142,12 @@ class VehicleSpecificationPipeline:
                     model_name=extractor.model_name,
                     prompt_version=extractor.prompt_version,
                     pipeline_version=PIPELINE_VERSION,
-                    confidence=_confidence(candidate, hits),
+                    ranking_score=_ranking_score(candidate, hits),
                     validation="recovered",
                 )
 
         return ExtractionResponse(
-            status="ambiguous",
-            clarification="Can you specify the component or vehicle variant?",
+            status="unverified",
             model_name=extractor.model_name,
             prompt_version=extractor.prompt_version,
             pipeline_version=PIPELINE_VERSION,

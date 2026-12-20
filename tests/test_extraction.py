@@ -208,11 +208,13 @@ def test_table_evidence_assembler_repairs_uniquely_grounded_paraphrase() -> None
     candidate = CandidateExtraction(status="found", results=(result,))
 
     assembled = assemble_table_evidence(candidate, [hit])
+    normalized = normalize_table_fields(assembled, [hit])
 
     assert assembled.results[0].source.evidence.endswith(
         "Non Traction-Lok equipped 2.48L (5.25 pt) |"
     )
-    assert validate_candidate(assembled, [hit]) is assembled
+    assert normalized.results[0].component == "SAE 75W-140 rear axle lubricant"
+    assert validate_candidate(normalized, [hit]) is normalized
 
 
 def test_table_evidence_assembler_refuses_ambiguous_value_match() -> None:
@@ -1065,11 +1067,11 @@ def test_complete_pipeline_returns_only_validated_claims() -> None:
     assert run.response.status == "found"
     assert run.response.model_name == "fake-local-model"
     assert run.response.prompt_version == "prompt-test"
-    assert run.response.pipeline_version == "1.6.0"
+    assert run.response.pipeline_version == "1.7.0"
     assert run.retrieved[0].chunk_id == "front-torque"
 
 
-def test_confidence_uses_reranking_and_independent_corroboration() -> None:
+def test_ranking_score_uses_reranking_and_independent_corroboration() -> None:
     primary = make_hit().model_copy(update={"rerank_score": -2.0})
     duplicate = make_hit("duplicate", rank=2)
     corroboration = make_hit("independent", page=652, rank=2)
@@ -1081,11 +1083,11 @@ def test_confidence_uses_reranking_and_independent_corroboration() -> None:
         ) -> CandidateExtraction:
             return super().extract(query, hits[:1])
 
-    def confidence(*hits: RetrievalHit) -> float:
+    def ranking_score(*hits: RetrievalHit) -> float:
         pipeline = VehicleSpecificationPipeline(FakeRetriever(hits), FixedExtractor())
-        return pipeline.run("front guide pin torque").response.confidence
+        return pipeline.run("front guide pin torque").response.ranking_score
 
-    baseline = confidence(primary)
-    assert confidence(primary, duplicate) == baseline
-    assert confidence(primary, corroboration) > baseline
-    assert confidence(stronger) > baseline
+    baseline = ranking_score(primary)
+    assert ranking_score(primary, duplicate) == baseline
+    assert ranking_score(primary, corroboration) > baseline
+    assert ranking_score(stronger) > baseline

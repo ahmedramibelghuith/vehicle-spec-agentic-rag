@@ -31,8 +31,8 @@ def test_query_api_scopes_manual_and_exposes_query_metrics(monkeypatch, tmp_path
     def fake_open_index(*args, **kwargs):
         yield object()
 
-    def create_service(settings, *, index_path, manual_id):
-        selected.append((index_path, manual_id))
+    def create_service(settings, *, index_path, manual_id, source_pdf):
+        selected.append((index_path, manual_id, source_pdf))
         return make_service(ConcurrentExtractor())
 
     monkeypatch.setattr(api, "create_query_service", create_service)
@@ -62,7 +62,7 @@ def test_query_api_scopes_manual_and_exposes_query_metrics(monkeypatch, tmp_path
         for response in responses:
             assert response.status_code == 200
             assert response.json()["results"][0]["value"] == "8"
-            assert 0 < response.json()["confidence"] < 1
+            assert 0 < response.json()["ranking_score"] < 1
 
         metrics = client.get("/metrics").text
         assert 'vehicle_spec_queries_total{status="found"}' in metrics
@@ -70,4 +70,6 @@ def test_query_api_scopes_manual_and_exposes_query_metrics(monkeypatch, tmp_path
         assert "vehicle_spec_query_seconds_count" in metrics
         assert "battery sensor nut torque" not in metrics
 
-    assert selected == [(tmp_path / "qdrant-manuals" / "taos-2023", "taos-2023")]
+    assert selected == [
+        (tmp_path / "qdrant-manuals" / "taos-2023", "taos-2023", tmp_path / "taos.pdf")
+    ]

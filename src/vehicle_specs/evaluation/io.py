@@ -84,6 +84,7 @@ def render_report_markdown(report: EvaluationReport) -> str:
                 f"| Evaluated queries | {extraction.evaluated_queries} |",
                 f"| Expected results | {extraction.expected_result_count} |",
                 f"| Returned results | {extraction.returned_result_count} |",
+                f"| Unverified responses | {extraction.unverified_responses} |",
                 f"| Status accuracy | {extraction.status_accuracy:.3f} |",
                 f"| Ambiguity accuracy | {extraction.ambiguity_accuracy:.3f} |",
                 f"| Abstention accuracy | {extraction.abstention_accuracy:.3f} |",

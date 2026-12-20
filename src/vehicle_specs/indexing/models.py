@@ -6,10 +6,11 @@ from typing import Self
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from vehicle_specs.chunking.chunker import CHUNKER_VERSION
+from vehicle_specs.chunking.models import ChunkingConfig
 from vehicle_specs.pdf.cleaner import PDF_CLEANER_VERSION
 from vehicle_specs.pdf.extractor import PDF_PARSER_VERSION
 
-INDEX_FORMAT_VERSION = "1.0.0"
+INDEX_FORMAT_VERSION = "3.0.0"
 DEFAULT_DENSE_MODEL = "BAAI/bge-small-en-v1.5"
 DEFAULT_SPARSE_MODEL = "Qdrant/bm25"
 
@@ -44,6 +45,9 @@ class IndexConfig(BaseModel):
     batch_size: int = Field(default=64, ge=1)
     model_cache_path: Path | None = None
     pipeline_versions: PipelineVersions = Field(default_factory=PipelineVersions)
+    chunking: ChunkingConfig = Field(default_factory=ChunkingConfig)
+    # When set, the index must have been built from this file's current contents.
+    source_pdf: Path | None = None
 
     @model_validator(mode="after")
     def validate_vector_names(self) -> Self:
@@ -66,6 +70,8 @@ class IndexManifest(BaseModel):
     dense_dimension: int = Field(gt=0)
     chunk_count: int = Field(ge=0)
     pipeline_versions: PipelineVersions
+    chunking: ChunkingConfig
+    source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class IndexBuildResult(BaseModel):

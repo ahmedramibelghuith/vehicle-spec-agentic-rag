@@ -64,6 +64,7 @@ class RetrievalHit(BaseModel):
     source: str = Field(min_length=1)
     kind: ChunkKind
     pdf_pages: tuple[int, ...] = Field(min_length=1)
+    page_text: dict[int, str] = Field(default_factory=dict)
     pipeline_versions: PipelineVersions
     section_id: str | None = Field(default=None, min_length=1)
     section_title: str | None = Field(default=None, min_length=1)

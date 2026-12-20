@@ -6,7 +6,7 @@ x-app-service: &app-service
     context: .
   init: true
   user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
-  environment:
+  environment: &app-environment
     VEHICLE_SPECS_LLM_MODEL: ${VLLM_MODEL:-RedHatAI/Qwen3.5-4B-quantized.w4a16}
     VEHICLE_SPECS_LLM_BASE_URL: http://vllm:8000/v1
     VEHICLE_SPECS_LLM_API_KEY: ${VLLM_API_KEY:-local-vllm}
@@ -41,7 +41,7 @@ services:
     restart: unless-stopped
 
   vllm:
-    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0}
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.35.0}
     init: true
     ipc: host
     gpus: all
@@ -111,6 +111,11 @@ services:
 
   app:
     <<: *app-service
+    environment:
+      <<: *app-environment
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      VEHICLE_SPECS_RESEARCH_MODEL: ${VEHICLE_SPECS_RESEARCH_MODEL:-gpt-5-mini}
+      VEHICLE_SPECS_RESEARCH_DOMAINS: '${VEHICLE_SPECS_RESEARCH_DOMAINS:-["motorcraftservice.com","nhtsa.gov"]}'
     depends_on:
       qdrant:
         condition: service_healthy
@@ -119,6 +124,11 @@ services:
 
   api:
     <<: *app-service
+    environment:
+      <<: *app-environment
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      VEHICLE_SPECS_RESEARCH_MODEL: ${VEHICLE_SPECS_RESEARCH_MODEL:-gpt-5-mini}
+      VEHICLE_SPECS_RESEARCH_DOMAINS: '${VEHICLE_SPECS_RESEARCH_DOMAINS:-["motorcraftservice.com","nhtsa.gov"]}'
     depends_on:
       indexer:
         condition: service_completed_successfully
@@ -144,6 +154,11 @@ services:
 
   ui:
     <<: *app-service
+    environment:
+      <<: *app-environment
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      VEHICLE_SPECS_RESEARCH_MODEL: ${VEHICLE_SPECS_RESEARCH_MODEL:-gpt-5-mini}
+      VEHICLE_SPECS_RESEARCH_DOMAINS: '${VEHICLE_SPECS_RESEARCH_DOMAINS:-["motorcraftservice.com","nhtsa.gov"]}'
     depends_on:
       indexer:
         condition: service_completed_successfully

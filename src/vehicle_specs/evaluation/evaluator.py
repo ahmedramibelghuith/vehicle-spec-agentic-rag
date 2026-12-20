@@ -179,6 +179,7 @@ def _evaluate_extraction_detailed(
     exact_matches = 0
     exact_response_matches = 0
     returned_count = 0
+    unverified_count = 0
     ambiguous_cases = 0
     ambiguous_matches = 0
     abstention_cases = 0
@@ -215,6 +216,7 @@ def _evaluate_extraction_detailed(
 
         status_match = response.status == gold.expected_status
         status_matches += status_match
+        unverified_count += response.status == "unverified"
         returned_count += len(response.results)
         query_exact_matches = _maximum_exact_matches(gold.expected_results, response)
         exact_matches += query_exact_matches
@@ -260,6 +262,7 @@ def _evaluate_extraction_detailed(
         evaluated_queries=len(gold_queries),
         expected_result_count=expected_count,
         returned_result_count=returned_count,
+        unverified_responses=unverified_count,
         status_accuracy=status_matches / query_denominator,
         ambiguity_accuracy=ambiguous_matches / (ambiguous_cases or 1),
         abstention_accuracy=abstention_matches / (abstention_cases or 1),

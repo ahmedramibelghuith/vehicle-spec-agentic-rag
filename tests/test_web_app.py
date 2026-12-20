@@ -9,6 +9,7 @@ from vehicle_specs.extraction import (
     SourceEvidence,
     SpecificationResult,
 )
+from vehicle_specs.extraction.models import RetrievedEvidence
 from vehicle_specs.indexing import IndexNotFoundError, PipelineVersions
 from vehicle_specs.pipeline import PipelineRun
 from vehicle_specs.retrieval import RetrievalHit
@@ -39,6 +40,8 @@ def make_run() -> PipelineRun:
             model_name="fake-model",
             prompt_version="fake-prompt",
             pipeline_version="fake-pipeline",
+            ranking_score=0.9,
+            validation="passed",
         ),
         retrieved=(
             RetrievalHit(
@@ -95,7 +98,44 @@ def test_successful_query_renders_answer_and_citation(monkeypatch) -> None:
     assert app.success[0].value == "Found 1 supported specification."
     assert app.metric[0].value == "8 Nm"
     assert any("PDF page 42" in caption.value for caption in app.caption)
+    assert any(caption.value == "Evidence verified" for caption in app.caption)
+    assert not any("%" in caption.value for caption in app.caption)
     assert any(code.value == "Battery monitoring sensor nut 8 Nm" for code in app.code)
+
+
+def test_unverified_response_shows_passages_without_an_answer(monkeypatch) -> None:
+    run = make_run()
+    hit = run.retrieved[0]
+    unverified = ExtractionResponse(
+        status="unverified",
+        validation="unverified",
+        model_name="fake-model",
+        prompt_version="fake-prompt",
+        pipeline_version="fake-pipeline",
+        retrieved_evidence=(
+            RetrievedEvidence(
+                chunk_id=hit.chunk_id,
+                source=hit.source,
+                pdf_pages=hit.pdf_pages,
+                section_id=hit.section_id,
+                text=hit.text,
+            ),
+        ),
+    )
+
+    class UnverifiedService:
+        def run(self, query: str) -> PipelineRun:
+            return run.model_copy(update={"response": unverified})
+
+    monkeypatch.setattr(web_app, "_query_service", lambda: UnverifiedService())
+    app = AppTest.from_file(APP_PATH, default_timeout=10).run()
+    app.text_input(key="query").input("battery sensor nut torque")
+    app.button(key="submit-query").click().run()
+
+    assert not app.exception
+    assert app.warning[0].value.startswith("Unverified:")
+    assert not app.metric
+    assert any(code.value == hit.text for code in app.code)
 
 
 def test_index_errors_have_actionable_messages() -> None:
@@ -117,8 +157,8 @@ def test_catalog_requires_manual_selection_before_query(monkeypatch, tmp_path) -
     monkeypatch.setenv("VEHICLE_SPECS_INDEX_PATH", str(tmp_path / "qdrant"))
     opened = []
 
-    def make_service(index_path, manual_id):
-        opened.append((index_path, manual_id))
+    def make_service(index_path, manual_id, source_pdf):
+        opened.append((index_path, manual_id, source_pdf))
         return FakeQueryService()
 
     monkeypatch.setattr(web_app, "_query_service", make_service)
@@ -134,4 +174,6 @@ def test_catalog_requires_manual_selection_before_query(monkeypatch, tmp_path) -
 
     assert not app.exception
     assert app.metric[0].value == "8 Nm"
-    assert opened == [(tmp_path / "qdrant-manuals" / "taos-2023", "taos-2023")]
+    assert opened == [
+        (tmp_path / "qdrant-manuals" / "taos-2023", "taos-2023", tmp_path / "taos.pdf")
+    ]

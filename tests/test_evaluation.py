@@ -25,6 +25,7 @@ from vehicle_specs.extraction import (
     SourceEvidence,
     SpecificationResult,
 )
+from vehicle_specs.extraction.models import RetrievedEvidence
 from vehicle_specs.indexing import PipelineVersions
 from vehicle_specs.retrieval import RetrievalHit
 
@@ -220,6 +221,35 @@ def test_extraction_scores_ambiguity_and_abstention_separately() -> None:
     assert metrics.status_accuracy == 1
     assert metrics.ambiguity_accuracy == 1
     assert metrics.abstention_accuracy == 1
+
+
+def test_unverified_response_is_not_counted_as_an_abstention() -> None:
+    hit = make_hit("relevant", 1)
+    unverified = ExtractionResponse(
+        status="unverified",
+        validation="unverified",
+        model_name="test-model",
+        prompt_version="test-prompt",
+        pipeline_version="test-pipeline",
+        retrieved_evidence=(
+            RetrievedEvidence(
+                chunk_id=hit.chunk_id,
+                source=hit.source,
+                pdf_pages=hit.pdf_pages,
+                section_id=hit.section_id,
+                text=hit.text,
+            ),
+        ),
+    )
+    metrics, failures = evaluate_extraction(
+        [GoldQuery(query="spark gap", expected_status="not_found")],
+        StaticPipeline({"spark gap": unverified}),
+    )
+
+    assert metrics.unverified_responses == 1
+    assert metrics.abstention_accuracy == 0
+    assert metrics.status_accuracy == 0
+    assert failures == ()
 
 
 def test_full_evaluation_retains_per_case_extraction_diagnostics() -> None:

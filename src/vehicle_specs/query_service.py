@@ -100,6 +100,7 @@ def create_query_service(
     *,
     index_path: Path | None = None,
     manual_id: str | None = None,
+    source_pdf: Path | None = None,
     retrieval_config: RetrievalConfig | None = None,
     rerank: bool = True,
 ) -> QueryService:
@@ -121,7 +122,9 @@ def create_query_service(
 
     extractor, retry_extractor = create_query_extractors(settings)
     return QueryService(
-        index_config=settings.index_config(path=index_path, manual_id=manual_id),
+        index_config=settings.index_config(
+            path=index_path, manual_id=manual_id, source_pdf=source_pdf
+        ),
         retrieval_config=retrieval_config,
         extractor=extractor,
         retry_extractor=retry_extractor,

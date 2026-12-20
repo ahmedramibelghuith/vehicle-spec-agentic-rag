@@ -14,6 +14,8 @@ not processed.
 ```text
 PDF -> clean pages -> create chunks -> build index -> retrieve evidence
     -> extract structured fields -> validate evidence -> return result
+                  ^                        |
+                  +---- one retry ---------+
 ```
 
 ### 1. Extract and clean the PDF
@@ -53,7 +55,12 @@ Each chunk receives two local search representations:
 Both are stored in persistent Qdrant collections. Compose runs Qdrant as a
 shared service, and each catalog manual gets its own collection. The CLI can
 also use embedded Qdrant for local workflows. Each collection records the model
-and pipeline versions used to build it.
+and pipeline versions used to build it, the chunking settings, and a SHA-256
+fingerprint of the PDF. An index is not used when any of these differ from the
+current configuration, including when a PDF is replaced at the same path.
+
+A rebuild writes to a new collection and checks it before an alias switches to it. If
+the build fails, the previous index stays in place.
 
 ### 4. Retrieve evidence
 
@@ -73,7 +80,7 @@ than prose.
 
 The response contains:
 
-- `status`: `found`, `ambiguous`, or `not_found`;
+- `status`: `found`, `ambiguous`, `not_found`, or `unverified`;
 - component, specification type, value, and unit;
 - any printed alternate units or applicability; and
 - chunk ID, PDF page, section ID, and exact evidence.
@@ -84,16 +91,28 @@ remove duplicate results.
 ### 6. Validate before returning
 
 The model does not get the final say. Every result is checked against the
-retrieved chunks. The cited chunk must exist, the page and section must match,
-the evidence must be copied from that chunk, and every returned value and unit
-must occur in the evidence.
+retrieved chunks. The cited chunk must exist, the page and section must match, and
+the evidence must be copied from that chunk. One source must then support the whole
+claim:
 
-On validation failure, the extractor retries once with a stricter evidence
-prompt. If it still has no verified claim, the request returns an ambiguous
-response with original passages and a clarification question. Several validated
-matches also return an ambiguous response, with the verified options included.
-Evidence confidence combines the citation's ranking, independent corroborating
-passages, and the validation outcome.
+- In a table, the same row must name the component and contain the value, and the unit
+  must come from that cell or its column header.
+- In prose, one statement must link the component, value, and unit. When a statement
+  has several measurements, each one belongs only to its own component.
+- Qualifiers such as front/rear and equipment variants must agree with the value they
+  describe.
+- Part of a longer number, range, or part number does not count as a match.
+
+These checks prefer rejection when the wording is unclear. They confirm that the manual
+supports a claim, not that the claim is the best answer to the question.
+
+Output that fails validation is retried once with a stricter prompt. If that also
+fails, the status is `unverified` and the response contains passages but no
+specification. `ambiguous` is reserved for several verified specifications that match
+an unclear question, and it includes a clarification question.
+
+`ranking_score` combines the citation's ranking with repetition on other pages. It is
+a diagnostic, not a probability that the answer is correct.
 
 ## Why this design
 
@@ -103,14 +122,18 @@ passages, and the validation outcome.
 - The LLM performs structured extraction, while normal Python code handles PDF
   cleanup and evidence checks that should be deterministic.
 - All models and storage run locally; no external API is required.
-- The CLI, Streamlit UI, and FastAPI endpoint share QueryService. The API
+- The CLI, Streamlit UI, and FastAPI endpoint share QueryService and rerank queries by
+  default. They give comparable results when they use the same settings. The API
   exposes Prometheus counters, latency, and in-flight requests.
 
 ## Evaluation process
 
+The scores in this section are historical results for pipeline `1.5.0`. The current
+pipeline is `1.7.0` and has not been measured on this set yet.
+
 ### Dataset
 
-The supplied 852-page manual produced 637 chunks, including 100 table chunks.
+The 852-page reference manual produced 637 chunks, including 100 table chunks.
 The gold set contains 30 manually checked questions:
 
 - 29 answerable questions;

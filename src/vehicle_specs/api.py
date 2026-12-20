@@ -16,6 +16,12 @@ from vehicle_specs.indexing import (
     IndexIntegrityError,
     IndexNotFoundError,
 )
+from vehicle_specs.official_search import (
+    OfficialSearchUnavailable,
+    SourceSearchRequest,
+    SourceSearchResult,
+    search_official_sources,
+)
 from vehicle_specs.query_service import QueryService, create_query_service
 from vehicle_specs.retrieval import RetrievalFilters
 
@@ -42,7 +48,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     """Create the API and reuse a query service for each selected manual."""
     settings = settings or AppSettings()
     app = FastAPI(title="Vehicle Specification API")
-    services: dict[str | None, QueryService] = {}
+    services: dict[VehicleManual | None, QueryService] = {}
     service_lock = Lock()
 
     def catalog() -> ManualCatalog:
@@ -54,17 +60,17 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             ) from error
 
     def service_for(manual: VehicleManual | None) -> QueryService:
-        key = manual.id if manual else None
         with service_lock:
-            if key not in services:
-                services[key] = create_query_service(
+            if manual not in services:
+                services[manual] = create_query_service(
                     settings,
                     index_path=manual.index_path(settings.index_path)
                     if manual
                     else None,
                     manual_id=manual.id if manual else None,
+                    source_pdf=manual.pdf if manual else None,
                 )
-            return services[key]
+            return services[manual]
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -77,6 +83,15 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     @app.get("/v1/manuals")
     def manuals() -> list[ManualSummary]:
         return [ManualSummary.model_validate(manual) for manual in catalog().manuals]
+
+    @app.post("/v1/official-sources")
+    def official_sources(request: SourceSearchRequest) -> SourceSearchResult:
+        if not settings.research_enabled:
+            raise HTTPException(503, "Set OPENAI_API_KEY to enable official search.")
+        try:
+            return search_official_sources(settings, request)
+        except OfficialSearchUnavailable as error:
+            raise HTTPException(502, str(error)) from error
 
     @app.post("/v1/query")
     def query(request: QueryRequest) -> ExtractionResponse:

@@ -23,6 +23,11 @@ from vehicle_specs.evaluation import (
 from vehicle_specs.extraction import ExtractionResponse
 from vehicle_specs.indexing import open_index, read_index_manifest
 from vehicle_specs.ingestion import ingest_pdf
+from vehicle_specs.official_search import (
+    OfficialSearchUnavailable,
+    SourceSearchRequest,
+    search_official_sources,
+)
 from vehicle_specs.pipeline import PipelineRun, VehicleSpecificationPipeline
 from vehicle_specs.query_service import create_query_extractors, create_query_service
 from vehicle_specs.retrieval import (
@@ -107,8 +112,17 @@ def _create_reranker(
     )
 
 
+_EVIDENCE_LABELS = {
+    "passed": "verified",
+    "recovered": "verified after retry",
+    "unverified": "unverified; review the passages below",
+}
+
+
 def _human_response(response: ExtractionResponse) -> str:
-    lines = [f"Status: {response.status}", f"Confidence: {response.confidence:.0%}"]
+    lines = [f"Status: {response.status}"]
+    if evidence := _EVIDENCE_LABELS.get(response.validation):
+        lines.append(f"Evidence: {evidence}")
     for index, result in enumerate(response.results, start=1):
         value = f"{result.value} {result.unit or ''}".rstrip()
         lines.extend(
@@ -153,7 +167,13 @@ def _human_response(response: ExtractionResponse) -> str:
 
 
 def _human_debug(run: PipelineRun) -> str:
-    lines = [_human_response(run.response), "", "Retrieved chunks:"]
+    lines = [
+        _human_response(run.response),
+        "",
+        f"Passage ranking score: {run.response.ranking_score:.3f} "
+        "(not a probability of correctness)",
+        "Retrieved chunks:",
+    ]
     for hit in run.retrieved:
         score_parts = [f"score={hit.score:.6f}"]
         if hit.rerank_score is not None:
@@ -172,6 +192,31 @@ def _human_debug(run: PipelineRun) -> str:
 def catalog() -> None:
     """List the configured vehicle manuals and their IDs."""
     _echo_model(load_catalog(AppSettings().catalog_path))
+
+
+@app.command("official-sources")
+def official_sources(
+    query_text: Annotated[str, typer.Argument(metavar="QUERY")],
+    make: Annotated[str, typer.Option("--make")],
+    model: Annotated[str, typer.Option("--model")],
+    year: Annotated[int, typer.Option("--year", min=1886, max=9999)],
+    variant: Annotated[str | None, typer.Option("--variant")] = None,
+    market: Annotated[str | None, typer.Option("--market")] = None,
+) -> None:
+    """Search official sites without using or modifying a local manual."""
+    request = SourceSearchRequest(
+        query=query_text,
+        make=make,
+        model=model,
+        year=year,
+        variant=variant,
+        market=market,
+    )
+    try:
+        _echo_model(search_official_sources(AppSettings(), request))
+    except OfficialSearchUnavailable as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
 
 
 def _selected_manual(
@@ -302,7 +347,12 @@ def retrieve(
         categories=category,
         applicability=applicability,
     )
-    with open_index(settings.index_config(path=index_path, manual_id=manual)) as store:
+    index_config = settings.index_config(
+        path=index_path,
+        manual_id=manual,
+        source_pdf=selected.pdf if selected else None,
+    )
+    with open_index(index_config) as store:
         retriever = VehicleSpecRetriever(
             store,
             retrieval_config,
@@ -331,8 +381,11 @@ def query(
     ] = None,
     rerank: Annotated[
         bool,
-        typer.Option("--rerank", help="Apply the configured local cross-encoder."),
-    ] = False,
+        typer.Option(
+            "--rerank/--no-rerank",
+            help="Apply the local cross-encoder, as the UI and API do.",
+        ),
+    ] = True,
     section: Annotated[
         list[str] | None,
         typer.Option("--section", help="Allowed section ID; repeat as needed."),
@@ -377,6 +430,7 @@ def query(
         settings,
         index_path=index_path,
         manual_id=manual,
+        source_pdf=selected.pdf if selected else None,
         retrieval_config=retrieval_config,
         rerank=rerank,
     ).run(query_text, filters=filters)
@@ -451,7 +505,12 @@ def evaluate_command(
     )
     gold_queries = load_gold_queries(gold_path)
 
-    with open_index(settings.index_config(path=index_path, manual_id=manual)) as store:
+    index_config = settings.index_config(
+        path=index_path,
+        manual_id=manual,
+        source_pdf=selected.pdf if selected else None,
+    )
+    with open_index(index_config) as store:
         reranker = _create_reranker(settings, enabled=rerank)
         retriever = VehicleSpecRetriever(
             store,
@@ -509,7 +568,13 @@ def index_status(
     if selected is not None:
         index_path = selected.index_path(settings.index_path)
     _echo_model(
-        read_index_manifest(settings.index_config(path=index_path, manual_id=manual))
+        read_index_manifest(
+            settings.index_config(
+                path=index_path,
+                manual_id=manual,
+                source_pdf=selected.pdf if selected else None,
+            )
+        )
     )
 
 
