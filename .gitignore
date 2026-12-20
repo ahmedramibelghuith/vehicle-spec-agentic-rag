@@ -18,11 +18,14 @@ artifacts/*
 .tools/
 *.ses
 
-# Supplied assignment inputs are kept locally, not packaged in the repository
-docs/*.pdf
+# User-provided service manuals stay local
+docs/**/*.[Pp][Dd][Ff]
 
 # Windows download metadata and local tool caches
-*:Zone.Identifier
+*Zone.Identifier
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+
+# Local vehicle catalog and manual paths
+manuals.local.json

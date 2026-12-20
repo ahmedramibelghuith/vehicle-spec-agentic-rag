@@ -3,19 +3,28 @@ name = "vehicle-spec-extraction"
 version = "0.1.0"
 description = "Evidence-backed vehicle specification extraction from service manuals"
 readme = "README.md"
+authors = [{ name = "Ahmed rami Belghuith" }]
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
+    "fastapi>=0.115,<1",
     "fastembed>=0.8.0",
     "langchain-core>=1.6.2",
     "langchain-openai>=1.1.0",
     "langchain-qdrant>=1.1.0",
+    "prometheus-client>=0.21,<1",
     "pydantic>=2.13.5",
     "pydantic-settings>=2.15.0",
     "pymupdf>=1.28.2",
     "qdrant-client>=1.19.0",
     "streamlit>=1.63.0,<2",
     "typer>=0.27.2",
+    "uvicorn>=0.34,<1",
 ]
+
+[project.urls]
+Repository = "https://github.com/ahmedramibelghuith/vehicle-spec-agentic-rag"
 
 [project.scripts]
 vehicle-specs = "vehicle_specs.cli:main"

@@ -8,8 +8,11 @@
 .ruff_cache
 artifacts
 .tools
-docs/*.pdf
+docs/**/*.[Pp][Dd][Ff]
 __pycache__
 *.pyc
 *.pyo
 *.ses
+
+manuals.local.json
+*Zone.Identifier

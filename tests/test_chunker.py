@@ -24,9 +24,6 @@ from vehicle_specs.pdf.models import (
     TextBlock,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_MANUAL = PROJECT_ROOT / "docs" / "sample-service-manual 1.pdf"
-
 
 def make_context(
     start_pdf_page: int = 1,
@@ -142,8 +139,8 @@ def test_empty_pages_do_not_create_empty_chunks() -> None:
     assert tuple(iter_chunks((make_page(1),), source="manual.pdf")) == ()
 
 
-def test_front_brake_specification_tables_remain_atomic() -> None:
-    with pymupdf.open(SAMPLE_MANUAL) as document:
+def test_front_brake_specification_tables_remain_atomic(sample_manual: Path) -> None:
+    with pymupdf.open(sample_manual) as document:
         pages = (
             extract_clean_page(document.load_page(635)),
             clean_page_record(extract_page(document.load_page(636))),
@@ -153,7 +150,7 @@ def test_front_brake_specification_tables_remain_atomic() -> None:
     chunks = tuple(
         iter_chunks(
             contextual_pages,
-            source=SAMPLE_MANUAL.name,
+            source=sample_manual.name,
             config=ChunkingConfig(max_tokens=64, overlap_tokens=8),
         )
     )
@@ -171,12 +168,12 @@ def test_front_brake_specification_tables_remain_atomic() -> None:
     assert count_tokens(torque_chunk.text) > 64
 
 
-def test_complete_manual_chunking_invariants() -> None:
+def test_complete_manual_chunking_invariants(sample_manual: Path) -> None:
     config = ChunkingConfig()
     chunks = tuple(
         iter_chunks(
-            iter_contextual_pages(iter_clean_page_records(SAMPLE_MANUAL)),
-            source=SAMPLE_MANUAL.name,
+            iter_contextual_pages(iter_clean_page_records(sample_manual)),
+            source=sample_manual.name,
             config=config,
         )
     )
@@ -185,7 +182,7 @@ def test_complete_manual_chunking_invariants() -> None:
     assert len({chunk.chunk_id for chunk in chunks}) == len(chunks)
     assert sum(chunk.kind == "table" for chunk in chunks) == 100
     assert all(chunk.section is not None for chunk in chunks)
-    assert all(chunk.source == SAMPLE_MANUAL.name for chunk in chunks)
+    assert all(chunk.source == sample_manual.name for chunk in chunks)
     assert all(
         count_tokens(chunk.text) <= config.max_tokens
         for chunk in chunks

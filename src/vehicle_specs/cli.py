@@ -9,6 +9,7 @@ from typing import Annotated
 import typer
 from pydantic import BaseModel
 
+from vehicle_specs.catalog import VehicleManual, load_catalog
 from vehicle_specs.config import AppSettings
 from vehicle_specs.evaluation import (
     EvaluationExecutionError,
@@ -19,14 +20,11 @@ from vehicle_specs.evaluation import (
     load_gold_queries,
     write_evaluation_report,
 )
-from vehicle_specs.extraction import (
-    ExtractionResponse,
-    create_openai_compatible_extractor,
-)
+from vehicle_specs.extraction import ExtractionResponse
 from vehicle_specs.indexing import open_index, read_index_manifest
 from vehicle_specs.ingestion import ingest_pdf
 from vehicle_specs.pipeline import PipelineRun, VehicleSpecificationPipeline
-from vehicle_specs.query_service import create_query_service
+from vehicle_specs.query_service import create_query_extractors, create_query_service
 from vehicle_specs.retrieval import (
     FastEmbedReranker,
     RetrievalFilters,
@@ -110,7 +108,7 @@ def _create_reranker(
 
 
 def _human_response(response: ExtractionResponse) -> str:
-    lines = [f"Status: {response.status}"]
+    lines = [f"Status: {response.status}", f"Confidence: {response.confidence:.0%}"]
     for index, result in enumerate(response.results, start=1):
         value = f"{result.value} {result.unit or ''}".rstrip()
         lines.extend(
@@ -139,6 +137,9 @@ def _human_response(response: ExtractionResponse) -> str:
         )
     if response.clarification:
         lines.extend(["", f"Clarification: {response.clarification}"])
+    for passage in response.retrieved_evidence:
+        pages = ", ".join(str(page) for page in passage.pdf_pages)
+        lines.extend(["", f"{passage.source}, PDF pages {pages}:", passage.text])
     lines.extend(
         [
             "",
@@ -168,10 +169,34 @@ def _human_debug(run: PipelineRun) -> str:
 
 
 @app.command()
+def catalog() -> None:
+    """List the configured vehicle manuals and their IDs."""
+    _echo_model(load_catalog(AppSettings().catalog_path))
+
+
+def _selected_manual(
+    settings: AppSettings, manual: str | None, index_path: Path | None
+) -> VehicleManual | None:
+    if manual is None:
+        if index_path is not None and settings.qdrant_url is not None:
+            raise typer.BadParameter("--index-path is for embedded Qdrant.")
+        return None
+    if index_path is not None:
+        raise typer.BadParameter("--manual cannot be combined with --index-path.")
+    try:
+        return load_catalog(settings.catalog_path).get(manual)
+    except ValueError as error:
+        raise typer.BadParameter(str(error), param_hint="--manual") from error
+
+
+@app.command()
 def ingest(
     pdf: Annotated[
         Path | None,
         typer.Option("--pdf", help="Text-based service-manual PDF."),
+    ] = None,
+    manual: Annotated[
+        str | None, typer.Option("--manual", help="Manual ID from the vehicle catalog.")
     ] = None,
     index_path: Annotated[
         Path | None,
@@ -196,9 +221,19 @@ def ingest(
 ) -> None:
     """Extract, clean, chunk, embed, and persistently index a PDF."""
     settings = AppSettings()
+    selected = _selected_manual(settings, manual, index_path)
+    if selected is not None:
+        index_path = selected.index_path(settings.index_path)
+        if pdf is not None:
+            raise typer.BadParameter("--manual uses the PDF configured in the catalog.")
+        pdf = selected.pdf
+        output_dir = index_path / "ingestion"
+        pages_path = pages_path or output_dir / "pages.jsonl"
+        chunks_path = chunks_path or output_dir / "chunks.jsonl"
+        quality_path = quality_path or output_dir / "page_quality.jsonl"
     result = ingest_pdf(
         pdf or settings.pdf_path,
-        index_config=settings.index_config(path=index_path),
+        index_config=settings.index_config(path=index_path, manual_id=manual),
         chunking_config=settings.chunking_config(),
         pages_path=pages_path or settings.pages_path,
         chunks_path=chunks_path or settings.chunks_path,
@@ -243,6 +278,9 @@ def retrieve(
         ApplicabilityOption | None,
         typer.Option("--applicability", help="Restrict to front or rear sections."),
     ] = None,
+    manual: Annotated[
+        str | None, typer.Option("--manual", help="Manual ID from the vehicle catalog.")
+    ] = None,
     index_path: Annotated[
         Path | None,
         typer.Option("--index-path", help="Persistent local Qdrant directory."),
@@ -250,6 +288,9 @@ def retrieve(
 ) -> None:
     """Retrieve ranked evidence without invoking an LLM."""
     settings = AppSettings()
+    selected = _selected_manual(settings, manual, index_path)
+    if selected is not None:
+        index_path = selected.index_path(settings.index_path)
     retrieval_config = settings.retrieval_config(
         mode=mode.value if mode else None,
         candidate_k=candidate_k,
@@ -261,7 +302,7 @@ def retrieve(
         categories=category,
         applicability=applicability,
     )
-    with open_index(settings.index_config(path=index_path)) as store:
+    with open_index(settings.index_config(path=index_path, manual_id=manual)) as store:
         retriever = VehicleSpecRetriever(
             store,
             retrieval_config,
@@ -308,6 +349,9 @@ def query(
         bool,
         typer.Option("--debug", help="Include retrieved chunks and ranking scores."),
     ] = False,
+    manual: Annotated[
+        str | None, typer.Option("--manual", help="Manual ID from the vehicle catalog.")
+    ] = None,
     index_path: Annotated[
         Path | None,
         typer.Option("--index-path", help="Persistent local Qdrant directory."),
@@ -315,6 +359,9 @@ def query(
 ) -> None:
     """Retrieve evidence and extract through an OpenAI-compatible model server."""
     settings = AppSettings()
+    selected = _selected_manual(settings, manual, index_path)
+    if selected is not None:
+        index_path = selected.index_path(settings.index_path)
     retrieval_config = settings.retrieval_config(
         mode=mode.value if mode else None,
         candidate_k=candidate_k,
@@ -329,6 +376,7 @@ def query(
     run = create_query_service(
         settings,
         index_path=index_path,
+        manual_id=manual,
         retrieval_config=retrieval_config,
         rerank=rerank,
     ).run(query_text, filters=filters)
@@ -378,6 +426,9 @@ def evaluate_command(
         float,
         typer.Option("--min-recall-at-10", min=0, max=1),
     ] = 0.80,
+    manual: Annotated[
+        str | None, typer.Option("--manual", help="Manual ID from the vehicle catalog.")
+    ] = None,
     index_path: Annotated[
         Path | None,
         typer.Option("--index-path", help="Persistent local Qdrant directory."),
@@ -385,6 +436,9 @@ def evaluate_command(
 ) -> None:
     """Measure retrieval and optionally extraction against verified cases."""
     settings = AppSettings()
+    selected = _selected_manual(settings, manual, index_path)
+    if selected is not None:
+        index_path = selected.index_path(settings.index_path)
     candidate_k = settings.retrieval_candidate_k
     if candidate_k < 10:
         raise typer.BadParameter(
@@ -397,7 +451,7 @@ def evaluate_command(
     )
     gold_queries = load_gold_queries(gold_path)
 
-    with open_index(settings.index_config(path=index_path)) as store:
+    with open_index(settings.index_config(path=index_path, manual_id=manual)) as store:
         reranker = _create_reranker(settings, enabled=rerank)
         retriever = VehicleSpecRetriever(
             store,
@@ -415,14 +469,10 @@ def evaluate_command(
                 ),
                 reranker=reranker,
             )
-            extractor = create_openai_compatible_extractor(
-                settings.llm_model,
-                base_url=settings.llm_base_url,
-                api_key=settings.llm_api_key,
-                max_output_tokens=settings.llm_max_output_tokens,
-                request_timeout_seconds=settings.llm_request_timeout_seconds,
+            extractor, retry_extractor = create_query_extractors(settings)
+            pipeline = VehicleSpecificationPipeline(
+                extraction_retriever, extractor, retry_extractor
             )
-            pipeline = VehicleSpecificationPipeline(extraction_retriever, extractor)
         report = evaluate(gold_queries, retriever, pipeline=pipeline)
 
     write_evaluation_report(
@@ -445,6 +495,9 @@ def evaluate_command(
 
 @app.command("index-status")
 def index_status(
+    manual: Annotated[
+        str | None, typer.Option("--manual", help="Manual ID from the vehicle catalog.")
+    ] = None,
     index_path: Annotated[
         Path | None,
         typer.Option("--index-path", help="Persistent local Qdrant directory."),
@@ -452,7 +505,12 @@ def index_status(
 ) -> None:
     """Verify an existing index and print its compatibility manifest."""
     settings = AppSettings()
-    _echo_model(read_index_manifest(settings.index_config(path=index_path)))
+    selected = _selected_manual(settings, manual, index_path)
+    if selected is not None:
+        index_path = selected.index_path(settings.index_path)
+    _echo_model(
+        read_index_manifest(settings.index_config(path=index_path, manual_id=manual))
+    )
 
 
 def main() -> None:

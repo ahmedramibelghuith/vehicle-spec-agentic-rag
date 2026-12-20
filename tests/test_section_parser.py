@@ -11,9 +11,6 @@ from vehicle_specs.pdf.extractor import (
 )
 from vehicle_specs.pdf.models import PageRecord, SectionContext, TextBlock
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_MANUAL = PROJECT_ROOT / "docs" / "sample-service-manual 1.pdf"
-
 
 def make_page(pdf_page: int, *texts: str) -> PageRecord:
     blocks = tuple(
@@ -101,8 +98,8 @@ def test_rejects_out_of_order_pages() -> None:
         tuple(iter_contextual_pages(pages))
 
 
-def test_detects_every_article_boundary_in_the_manual() -> None:
-    with pymupdf.open(SAMPLE_MANUAL) as document:
+def test_detects_every_article_boundary_in_the_manual(sample_manual: Path) -> None:
+    with pymupdf.open(sample_manual) as document:
         cleaned_pages = (clean_page_record(extract_page(page)) for page in document)
         contextual_pages = tuple(iter_contextual_pages(cleaned_pages))
 

@@ -1,5 +1,7 @@
 from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from threading import Barrier
 from typing import Any, cast
 
 import pytest
@@ -81,7 +83,10 @@ class FakeRetriever:
         return [make_hit()]
 
 
-def make_service() -> QueryService:
+def make_service(
+    extractor: FakeExtractor | None = None,
+    retry_extractor: FakeExtractor | None = None,
+) -> QueryService:
     return QueryService(
         index_config=IndexConfig(
             path="unused",
@@ -89,7 +94,8 @@ def make_service() -> QueryService:
             sparse_model="fake-sparse",
         ),
         retrieval_config=RetrievalConfig(candidate_k=5, context_k=1),
-        extractor=FakeExtractor(),
+        extractor=extractor or FakeExtractor(),
+        retry_extractor=retry_extractor,
         dense_embeddings=cast(Embeddings, object()),
         sparse_embeddings=cast(SparseEmbeddings, object()),
     )
@@ -131,3 +137,87 @@ def test_query_service_rejects_blank_query_before_opening_index(
 
     with pytest.raises(ValueError, match="query cannot be empty"):
         make_service().run("   ")
+
+
+def test_inference_requests_overlap_after_retrieval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    both_in_extraction = Barrier(2)
+    open_indexes = 0
+
+    @contextmanager
+    def fake_open_index(*args: Any, **kwargs: Any) -> Iterator[QdrantVectorStore]:
+        nonlocal open_indexes
+        open_indexes += 1
+        try:
+            yield cast(QdrantVectorStore, object())
+        finally:
+            open_indexes -= 1
+
+    class BatchableExtractor(FakeExtractor):
+        def extract(
+            self, query: str, hits: Sequence[RetrievalHit]
+        ) -> CandidateExtraction:
+            both_in_extraction.wait(timeout=5)
+            assert open_indexes == 0
+            return super().extract(query, hits)
+
+    monkeypatch.setattr(service_module, "open_index", fake_open_index)
+    monkeypatch.setattr(service_module, "VehicleSpecRetriever", FakeRetriever)
+    service = make_service(BatchableExtractor())
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runs = list(pool.map(service.run, ["battery sensor nut torque"] * 2))
+
+    assert [run.response.status for run in runs] == ["found", "found"]
+
+
+@pytest.mark.parametrize("retry_succeeds", [True, False])
+def test_invalid_claim_retries_once_then_returns_only_supported_output(
+    monkeypatch: pytest.MonkeyPatch, retry_succeeds: bool
+) -> None:
+    @contextmanager
+    def fake_open_index(*args: Any, **kwargs: Any) -> Iterator[QdrantVectorStore]:
+        yield cast(QdrantVectorStore, object())
+
+    class UnsupportedExtractor(FakeExtractor):
+        def extract(
+            self, query: str, hits: Sequence[RetrievalHit]
+        ) -> CandidateExtraction:
+            candidate = super().extract(query, hits)
+            unsupported = candidate.results[0].model_copy(update={"value": "999"})
+            return candidate.model_copy(update={"results": (unsupported,)})
+
+    class RetryExtractor(FakeExtractor):
+        prompt_version = "fake-strict-prompt"
+        calls = 0
+
+        def extract(
+            self, query: str, hits: Sequence[RetrievalHit]
+        ) -> CandidateExtraction:
+            self.calls += 1
+            if retry_succeeds:
+                return super().extract(query, hits)
+            return UnsupportedExtractor().extract(query, hits)
+
+    monkeypatch.setattr(service_module, "open_index", fake_open_index)
+    monkeypatch.setattr(service_module, "VehicleSpecRetriever", FakeRetriever)
+    retry = RetryExtractor()
+    response = (
+        make_service(UnsupportedExtractor(), retry)
+        .run("battery sensor nut torque")
+        .response
+    )
+
+    assert retry.calls == 1
+    assert response.prompt_version == retry.prompt_version
+    if retry_succeeds:
+        assert response.validation == "recovered"
+        assert response.results[0].value == "8"
+        assert 0 < response.confidence < 1
+    else:
+        assert response.validation == "unverified"
+        assert response.status == "ambiguous"
+        assert response.results == ()
+        assert response.confidence == 0
+        assert response.retrieved_evidence[0].text == make_hit().text

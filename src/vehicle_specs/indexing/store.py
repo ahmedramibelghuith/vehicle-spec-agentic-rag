@@ -226,9 +226,20 @@ def _validate_manifest(config: IndexConfig, manifest: IndexManifest) -> None:
         )
 
 
+def _open_client(config: IndexConfig) -> QdrantClient:
+    if config.url is not None:
+        return QdrantClient(
+            url=config.url,
+            timeout=30,
+            api_key=config.api_key.get_secret_value() if config.api_key else None,
+        )
+    config.path.mkdir(parents=True, exist_ok=True)
+    return QdrantClient(path=str(config.path))
+
+
 def read_index_manifest(config: IndexConfig) -> IndexManifest:
     """Read and verify the manifest from a closed-and-reopenable local index."""
-    client = QdrantClient(path=str(config.path))
+    client = _open_client(config)
     try:
         manifest = _read_manifest(client, config)
         _validate_manifest(config, manifest)
@@ -245,7 +256,7 @@ def build_index(
     dense_embeddings: Embeddings | None = None,
     sparse_embeddings: SparseEmbeddings | None = None,
 ) -> IndexBuildResult:
-    """Build a fresh dense-plus-BM25 local index and close it before returning."""
+    """Build a fresh dense-plus-BM25 index and close it before returning."""
     unique_chunks, input_count, duplicate_count = _deduplicate_chunks(chunks)
     dense = dense_embeddings or _create_dense_embeddings(config)
     sparse = sparse_embeddings or _create_sparse_embeddings(config)
@@ -261,8 +272,7 @@ def build_index(
     documents = chunks_to_documents(unique_chunks, config.pipeline_versions)
 
     index_path = Path(config.path)
-    index_path.mkdir(parents=True, exist_ok=True)
-    client = QdrantClient(path=str(index_path))
+    client = _open_client(config)
     created_collection = False
 
     try:
@@ -337,7 +347,7 @@ def open_index(
     sparse_embeddings: SparseEmbeddings | None = None,
 ) -> Iterator[QdrantVectorStore]:
     """Open a compatible index as a LangChain store and always release its lock."""
-    client = QdrantClient(path=str(config.path))
+    client = _open_client(config)
     try:
         manifest = _read_manifest(client, config)
         _validate_manifest(config, manifest)

@@ -1,10 +1,13 @@
 """Streamlit presentation layer for evidence-backed specification queries."""
 
 import logging
+from pathlib import Path
 from time import perf_counter
 
 import streamlit as st
 
+from vehicle_specs.catalog import VehicleManual, load_catalog
+from vehicle_specs.config import AppSettings
 from vehicle_specs.extraction import ExtractionResponse, SpecificationResult
 from vehicle_specs.indexing import (
     IndexCompatibilityError,
@@ -19,9 +22,11 @@ LOGGER = logging.getLogger(__name__)
 
 
 @st.cache_resource(show_spinner=False)
-def _query_service() -> QueryService:
+def _query_service(
+    index_path: Path | None = None, manual_id: str | None = None
+) -> QueryService:
     """Share heavyweight local models safely across Streamlit reruns."""
-    return create_query_service(rerank=True)
+    return create_query_service(index_path=index_path, manual_id=manual_id, rerank=True)
 
 
 def _value_text(result: SpecificationResult) -> str:
@@ -99,11 +104,18 @@ def _error_message(error: Exception) -> str:
     )
 
 
-def _run_and_render(query: str) -> None:
+def _run_and_render(
+    query: str, index_path: Path | None = None, manual_id: str | None = None
+) -> None:
     started = perf_counter()
     try:
         with st.spinner("Searching the manual and validating evidence…"):
-            run = _query_service().run(query)
+            service = (
+                _query_service()
+                if manual_id is None
+                else _query_service(index_path, manual_id)
+            )
+            run = service.run(query)
     except Exception as error:
         LOGGER.exception("RAG query failed")
         st.error(_error_message(error))
@@ -112,8 +124,16 @@ def _run_and_render(query: str) -> None:
 
     elapsed_seconds = perf_counter() - started
     _render_status(run.response)
+    if run.response.results:
+        st.caption(f"Evidence confidence: {run.response.confidence:.0%}")
     for result in run.response.results:
         _render_result(result)
+    if run.response.retrieved_evidence:
+        with st.expander("Manual evidence for review", expanded=True):
+            for passage in run.response.retrieved_evidence:
+                pages = ", ".join(str(page) for page in passage.pdf_pages)
+                st.caption(f"{passage.source} · PDF pages {pages}")
+                st.code(passage.text, language=None, wrap_lines=True)
     _render_details(run, elapsed_seconds)
 
 
@@ -130,7 +150,24 @@ def render_app() -> None:
         "Every returned result is checked against its cited evidence."
     )
 
+    settings = AppSettings()
+    try:
+        manuals = load_catalog(settings.catalog_path).manuals
+    except (OSError, ValueError):
+        LOGGER.exception("Could not load vehicle manual catalog")
+        st.error("Check the vehicle manual catalog configuration.")
+        return
+
+    selected: VehicleManual | None = None
     with st.form("query-form", border=False):
+        if manuals:
+            selected = st.selectbox(
+                "Vehicle manual",
+                manuals,
+                index=None,
+                format_func=lambda manual: manual.label,
+                placeholder="Select make, model, year, and variant",
+            )
         query = st.text_input(
             "Question",
             placeholder="Torque for front brake caliper guide pin bolts",
@@ -151,4 +188,8 @@ def render_app() -> None:
         st.warning("Enter a question before searching.")
         return
 
-    _run_and_render(query.strip())
+    if manuals and selected is None:
+        st.warning("Select a vehicle manual before searching.")
+        return
+    index_path = selected.index_path(settings.index_path) if selected else None
+    _run_and_render(query.strip(), index_path, selected.id if selected else None)

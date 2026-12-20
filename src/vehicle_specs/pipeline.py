@@ -1,11 +1,16 @@
 """Synchronous retrieval, extraction, and validation orchestration."""
 
+import logging
 from collections.abc import Sequence
+from math import tanh
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from langchain_core.exceptions import OutputParserException
+from openai import OpenAIError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from vehicle_specs.extraction import (
+    EvidenceValidationError,
     ExtractionResponse,
     StructuredExtractor,
     assemble_table_evidence,
@@ -16,9 +21,11 @@ from vehicle_specs.extraction import (
     normalize_table_fields,
     validate_candidate,
 )
+from vehicle_specs.extraction.models import CandidateExtraction, RetrievedEvidence
 from vehicle_specs.retrieval import RetrievalFilters, RetrievalHit
 
-PIPELINE_VERSION = "1.5.0"
+LOGGER = logging.getLogger(__name__)
+PIPELINE_VERSION = "1.6.0"
 
 
 class Retriever(Protocol):
@@ -42,6 +49,29 @@ class PipelineRun(BaseModel):
     retrieved: tuple[RetrievalHit, ...]
 
 
+def _confidence(candidate: CandidateExtraction, hits: Sequence[RetrievalHit]) -> float:
+    scores: list[float] = []
+    for result in candidate.results:
+        evidence = " ".join(result.source.evidence.casefold().split())
+        cited = next(hit for hit in hits if hit.chunk_id == result.source.chunk_id)
+        rank_score = (
+            (1 + tanh(cited.rerank_score / 2)) / 2
+            if cited.rerank_score is not None
+            else 1 / cited.rank
+        )
+        seen_pages = {(cited.source, page) for page in cited.pdf_pages}
+        agreeing = 0
+        for hit in hits:
+            pages = {(hit.source, page) for page in hit.pdf_pages}
+            if pages.isdisjoint(seen_pages) and evidence in (
+                " ".join(hit.text.casefold().split())
+            ):
+                agreeing += 1
+                seen_pages.update(pages)
+        scores.append(0.55 + 0.30 * rank_score + 0.15 * min(agreeing, 2) / 2)
+    return round(min(scores, default=0.0), 3)
+
+
 class VehicleSpecificationPipeline:
     """Run retrieval and fail-closed structured specification extraction."""
 
@@ -49,9 +79,11 @@ class VehicleSpecificationPipeline:
         self,
         retriever: Retriever,
         extractor: StructuredExtractor,
+        retry_extractor: StructuredExtractor | None = None,
     ) -> None:
         self.retriever = retriever
         self.extractor = extractor
+        self.retry_extractor = retry_extractor
 
     def run(
         self,
@@ -64,22 +96,84 @@ class VehicleSpecificationPipeline:
         if not query:
             raise ValueError("query cannot be empty")
 
-        hits: Sequence[RetrievalHit] = self.retriever.retrieve(query, filters=filters)
-        candidate = self.extractor.extract(query, hits)
+        hits = self.retriever.retrieve(query, filters=filters)
+        return self.extract(query, hits)
+
+    def extract(self, query: str, hits: Sequence[RetrievalHit]) -> PipelineRun:
+        """Extract and validate a response from the retrieved evidence."""
+        try:
+            candidate = self._validated(self.extractor, query, hits)
+        except EvidenceValidationError:
+            if self.retry_extractor is None:
+                raise
+            response = self._retry(query, hits, self.retry_extractor)
+        else:
+            response = ExtractionResponse(
+                **candidate.model_dump(),
+                model_name=self.extractor.model_name,
+                prompt_version=self.extractor.prompt_version,
+                pipeline_version=PIPELINE_VERSION,
+                confidence=_confidence(candidate, hits),
+                validation="passed" if candidate.results else "not_applicable",
+            )
+        return PipelineRun(query=query, response=response, retrieved=tuple(hits))
+
+    def _retry(
+        self, query: str, hits: Sequence[RetrievalHit], extractor: StructuredExtractor
+    ) -> ExtractionResponse:
+        try:
+            candidate = self._validated(extractor, query, hits)
+        except (
+            EvidenceValidationError,
+            OpenAIError,
+            OutputParserException,
+            ValidationError,
+        ) as error:
+            LOGGER.info(
+                "Strict evidence retry did not recover: %s", type(error).__name__
+            )
+        else:
+            if candidate.results:
+                return ExtractionResponse(
+                    **candidate.model_dump(),
+                    model_name=extractor.model_name,
+                    prompt_version=extractor.prompt_version,
+                    pipeline_version=PIPELINE_VERSION,
+                    confidence=_confidence(candidate, hits),
+                    validation="recovered",
+                )
+
+        return ExtractionResponse(
+            status="ambiguous",
+            clarification="Can you specify the component or vehicle variant?",
+            model_name=extractor.model_name,
+            prompt_version=extractor.prompt_version,
+            pipeline_version=PIPELINE_VERSION,
+            validation="unverified",
+            retrieved_evidence=tuple(
+                RetrievedEvidence(
+                    chunk_id=hit.chunk_id,
+                    source=hit.source,
+                    pdf_pages=hit.pdf_pages,
+                    section_id=hit.section_id,
+                    text=hit.text,
+                )
+                for hit in hits
+            ),
+        )
+
+    @staticmethod
+    def _validated(
+        extractor: StructuredExtractor, query: str, hits: Sequence[RetrievalHit]
+    ) -> CandidateExtraction:
+        candidate = extractor.extract(query, hits)
         candidate = complete_torque_table_results(candidate, hits, query)
         candidate = complete_capacity_table_results(candidate, hits, query)
         candidate = complete_dimension_table_results(candidate, hits, query)
         candidate = assemble_table_evidence(candidate, hits, query)
         candidate = normalize_table_fields(candidate, hits, query)
         candidate = normalize_candidate(candidate, hits, query)
-        validated = validate_candidate(candidate, hits)
-        response = ExtractionResponse(
-            **validated.model_dump(),
-            model_name=self.extractor.model_name,
-            prompt_version=self.extractor.prompt_version,
-            pipeline_version=PIPELINE_VERSION,
-        )
-        return PipelineRun(query=query, response=response, retrieved=tuple(hits))
+        return validate_candidate(candidate, hits)
 
     def query(
         self,

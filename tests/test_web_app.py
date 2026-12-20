@@ -3,6 +3,7 @@ from pathlib import Path
 from streamlit.testing.v1 import AppTest
 
 import vehicle_specs.web.app as web_app
+from vehicle_specs.catalog import load_catalog
 from vehicle_specs.extraction import (
     ExtractionResponse,
     SourceEvidence,
@@ -103,3 +104,34 @@ def test_index_errors_have_actionable_messages() -> None:
     assert (
         message == "The local index is missing. Run the ingest command before querying."
     )
+
+
+def test_catalog_requires_manual_selection_before_query(monkeypatch, tmp_path) -> None:
+    catalog_path = tmp_path / "manuals.json"
+    catalog_path.write_text(
+        '{"manuals":[{"id":"taos-2023","make":"Volkswagen",'
+        '"model":"Taos","year":2023,"pdf":"taos.pdf"}]}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("VEHICLE_SPECS_CATALOG_PATH", str(catalog_path))
+    monkeypatch.setenv("VEHICLE_SPECS_INDEX_PATH", str(tmp_path / "qdrant"))
+    opened = []
+
+    def make_service(index_path, manual_id):
+        opened.append((index_path, manual_id))
+        return FakeQueryService()
+
+    monkeypatch.setattr(web_app, "_query_service", make_service)
+    app = AppTest.from_file(APP_PATH, default_timeout=10).run()
+    app.text_input(key="query").input("battery sensor nut torque")
+    app.button(key="submit-query").click().run()
+
+    assert app.warning[0].value == "Select a vehicle manual before searching."
+    assert not opened
+
+    app.selectbox[0].select(load_catalog(catalog_path).manuals[0])
+    app.button(key="submit-query").click().run()
+
+    assert not app.exception
+    assert app.metric[0].value == "8 Nm"
+    assert opened == [(tmp_path / "qdrant-manuals" / "taos-2023", "taos-2023")]

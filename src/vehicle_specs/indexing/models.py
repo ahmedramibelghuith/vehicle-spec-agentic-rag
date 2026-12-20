@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from vehicle_specs.chunking.chunker import CHUNKER_VERSION
 from vehicle_specs.pdf.cleaner import PDF_CLEANER_VERSION
@@ -34,6 +34,8 @@ class IndexConfig(BaseModel):
     )
 
     path: Path
+    url: str | None = Field(default=None, min_length=1)
+    api_key: SecretStr | None = None
     collection_name: str = Field(default="vehicle_specs", min_length=1)
     dense_model: str = Field(default=DEFAULT_DENSE_MODEL, min_length=1)
     sparse_model: str = Field(default=DEFAULT_SPARSE_MODEL, min_length=1)

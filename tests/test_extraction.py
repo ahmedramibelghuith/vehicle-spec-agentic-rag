@@ -1065,5 +1065,27 @@ def test_complete_pipeline_returns_only_validated_claims() -> None:
     assert run.response.status == "found"
     assert run.response.model_name == "fake-local-model"
     assert run.response.prompt_version == "prompt-test"
-    assert run.response.pipeline_version == "1.5.0"
+    assert run.response.pipeline_version == "1.6.0"
     assert run.retrieved[0].chunk_id == "front-torque"
+
+
+def test_confidence_uses_reranking_and_independent_corroboration() -> None:
+    primary = make_hit().model_copy(update={"rerank_score": -2.0})
+    duplicate = make_hit("duplicate", rank=2)
+    corroboration = make_hit("independent", page=652, rank=2)
+    stronger = primary.model_copy(update={"rerank_score": 2.0})
+
+    class FixedExtractor(FakeExtractor):
+        def extract(
+            self, query: str, hits: Sequence[RetrievalHit]
+        ) -> CandidateExtraction:
+            return super().extract(query, hits[:1])
+
+    def confidence(*hits: RetrievalHit) -> float:
+        pipeline = VehicleSpecificationPipeline(FakeRetriever(hits), FixedExtractor())
+        return pipeline.run("front guide pin torque").response.confidence
+
+    baseline = confidence(primary)
+    assert confidence(primary, duplicate) == baseline
+    assert confidence(primary, corroboration) > baseline
+    assert confidence(stronger) > baseline

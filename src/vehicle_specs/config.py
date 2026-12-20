@@ -29,11 +29,14 @@ class AppSettings(BaseSettings):
     )
 
     pdf_path: Path = Path("docs/sample-service-manual 1.pdf")
+    catalog_path: Path = Path("docs/manuals.local.json")
     index_path: Path = Path("artifacts/qdrant")
     pages_path: Path = Path("artifacts/pages.jsonl")
     chunks_path: Path = Path("artifacts/chunks.jsonl")
     page_quality_path: Path = Path("artifacts/page_quality.jsonl")
     model_cache_path: Path = Path("artifacts/models")
+    qdrant_url: str | None = Field(default=None, min_length=1)
+    qdrant_api_key: SecretStr | None = None
     collection_name: str = Field(default="vehicle_specs", min_length=1)
 
     dense_model: str = Field(default=DEFAULT_DENSE_MODEL, min_length=1)
@@ -68,11 +71,18 @@ class AppSettings(BaseSettings):
             overlap_tokens=self.chunk_overlap_tokens,
         )
 
-    def index_config(self, *, path: Path | None = None) -> IndexConfig:
+    def index_config(
+        self, *, path: Path | None = None, manual_id: str | None = None
+    ) -> IndexConfig:
         """Build the validated persistent-index configuration."""
+        collection_name = self.collection_name
+        if self.qdrant_url is not None and manual_id is not None:
+            collection_name = f"{collection_name}__{manual_id}"
         return IndexConfig(
             path=path or self.index_path,
-            collection_name=self.collection_name,
+            url=self.qdrant_url,
+            api_key=self.qdrant_api_key,
+            collection_name=collection_name,
             dense_model=self.dense_model,
             sparse_model=self.sparse_model,
             batch_size=self.embedding_batch_size,

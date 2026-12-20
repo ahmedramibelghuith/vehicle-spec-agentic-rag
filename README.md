@@ -1,15 +1,112 @@
 # Vehicle Specification Extraction
 
+[![CI](https://github.com/ahmedramibelghuith/vehicle-spec-agentic-rag/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ahmedramibelghuith/vehicle-spec-agentic-rag/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
+
 A local RAG pipeline that extracts torque values, capacities, dimensions,
 materials, and part numbers from an automotive service-manual PDF. It uses
 PyMuPDF, FastEmbed, Qdrant, LangChain, and an OpenAI-compatible vLLM server to
 return structured answers with exact page-level evidence.
 
-The project includes a CLI, a small Streamlit UI, and a verified evaluation set.
-It does not require an application API or background queue.
+The project includes a CLI, a Streamlit UI, a FastAPI service, and a verified
+evaluation set.
 
 See [`PIPELINE_DESIGN.md`](PIPELINE_DESIGN.md) for the design and evaluation
 method.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    accTitle: Vehicle specification retrieval and extraction
+    accDescr: Manuals are indexed in Qdrant. CLI, Streamlit, and FastAPI share vehicle-scoped search, extraction, and evidence validation.
+
+    PDF["Service manual PDF"] --> Ingest["Parse and index"]
+    Ingest -->|Store chunks| Qdrant[("Qdrant<br/>One collection per manual")]
+    Client["CLI / Streamlit / FastAPI"] --> Query["QueryService<br/>Search selected manual and rank evidence"]
+    Qdrant -->|Manual passages| Query
+    Query --> LLM["vLLM<br/>Extract structured claims"]
+    LLM --> Validate["Validate evidence"]
+    Validate --> Result["Response<br/>Specification and citation"]
+
+    classDef neutral fill:#f8fafc,stroke:#64748b,color:#0f172a
+    classDef blue fill:#eff6ff,stroke:#64748b,color:#0f172a
+    classDef mint fill:#ecfdf5,stroke:#64748b,color:#0f172a
+    class PDF,Client,Ingest,LLM,Validate neutral
+    class Qdrant,Query blue
+    class Result mint
+```
+
+See the [design notes](PIPELINE_DESIGN.md) and
+[alternative architecture views](docs/architecture-views.md).
+
+## Try the synthetic demo
+
+Generate and search an original fictional manual with the default embedded
+Qdrant setup. The demo uses its own index directory. Its values are invented
+for software testing.
+
+```bash
+uv sync --locked --all-groups
+uv run python examples/create_demo_manual.py
+uv run vehicle-specs ingest --pdf artifacts/demo/synthetic-workshop.pdf \
+  --index-path artifacts/demo/qdrant --rebuild \
+  --pages-path artifacts/demo/pages.jsonl \
+  --chunks-path artifacts/demo/chunks.jsonl \
+  --quality-path artifacts/demo/page_quality.jsonl
+uv run vehicle-specs retrieve "Atlas front module fastener torque" \
+  --index-path artifacts/demo/qdrant --mode sparse --context-k 1
+```
+
+Selected fields from the top retrieval hit, with the text shortened:
+
+```json
+{
+  "source": "synthetic-workshop.pdf",
+  "pdf_pages": [1],
+  "section_id": "910-01",
+  "text": "Section 910-01: Atlas Front Module\nCategory: SPECIFICATIONS\n\nAtlas front module fastener: 17 Nm"
+}
+```
+
+To try structured extraction, start vLLM and query the same demo index:
+
+```bash
+docker compose up -d --wait vllm
+uv run vehicle-specs query "Atlas front module fastener torque" \
+  --index-path artifacts/demo/qdrant --output human
+```
+
+An abbreviated structured response for the fictional specification looks like this:
+
+```json
+{
+  "status": "found",
+  "validation": "passed",
+  "confidence": 0.85,
+  "results": [{
+    "component": "Atlas front module fastener",
+    "spec_type": "torque",
+    "value": "17",
+    "unit": "Nm",
+    "source": {
+      "chunk_id": "synthetic-workshop-910-01-a0001-p0001-prose-001",
+      "pdf_page": 1,
+      "section_id": "910-01",
+      "evidence": "Atlas front module fastener: 17 Nm"
+    }
+  }]
+}
+```
+
+CI uses the [synthetic gold questions](examples/demo_gold.jsonl) to check that
+the expected evidence appears in the first five and ten search results.
+
+### Current scope
+
+The project indexes text-based service manuals. In catalog mode, choose the
+vehicle manual explicitly before searching. [Long-term goals](#long-term-goals)
+covers automatic routing, OCR, and diagram support.
 
 ## Setup
 
@@ -19,15 +116,17 @@ method.
 - [`uv`](https://docs.astral.sh/uv/)
 - Docker with the Compose plugin
 - NVIDIA Container Toolkit for LLM inference
-- The supplied manual at `docs/sample-service-manual 1.pdf`
+- A text-based PDF service manual for the vehicle you want to query
 
 PDF ingestion and retrieval run on CPU. The LLM-backed query flow and UI require
 an NVIDIA GPU; the included vLLM configuration is tuned for an 8 GB RTX 4060.
 
 ### Start everything
 
-Place the supplied PDF at `docs/sample-service-manual 1.pdf`. Optionally copy
-`.env.example` to `.env` to override the defaults.
+Obtain a service manual from the manufacturer's service information portal or
+an authorized repair information provider. Save the PDF under `docs/`. Copy
+`.env.example` to `.env` and set `VEHICLE_SPECS_PDF_PATH` to the file, for example
+`docs/service-manual.pdf`. For multiple vehicles, use the manual catalog below.
 
 Verify Docker GPU access once:
 
@@ -43,7 +142,7 @@ docker compose up --build --wait
 ```
 
 This one command builds the application image, creates or reuses the PDF index,
-starts vLLM, and waits until the UI is healthy. The first run takes longer because
+starts Qdrant and vLLM, and waits until the UI is healthy. The first run takes longer because
 it downloads the embedding and LLM models and indexes the manual.
 
 Open [http://localhost:8501](http://localhost:8501) after the command returns.
@@ -54,8 +153,10 @@ docker compose logs -f
 docker compose down
 ```
 
-Generated files remain under `artifacts/`, while model weights remain in Docker
-volumes. Both are reused on the next start.
+Generated files remain under `artifacts/`. Qdrant collections and vLLM model
+weights persist in Docker volumes. Compose shares Qdrant across the UI and CLI
+containers. vLLM batches requests from concurrent sessions and uses
+`VLLM_MAX_NUM_SEQS=4` by default.
 
 ### Local CLI workflow
 
@@ -75,7 +176,9 @@ uv run vehicle-specs retrieve \
   --context-k 3
 ```
 
-With the Compose application running, query the full pipeline from the host:
+With Compose running, set `VEHICLE_SPECS_QDRANT_URL=http://localhost:6333`
+in `.env` to use the same collections from the host. Use the same setting for
+host ingestion, retrieval, and evaluation. Then query the full pipeline:
 
 ```bash
 uv run vehicle-specs query \
@@ -88,21 +191,85 @@ Use `docker compose --profile cli run --rm app <command>` to run the same CLI in
 Docker. If the host user is not UID/GID `1000:1000`, set `LOCAL_UID` and
 `LOCAL_GID` in `.env`.
 
+### Search a catalog of vehicle manuals
+
+Create `docs/manuals.local.json` and place the PDFs alongside it:
+
+```json
+{
+  "manuals": [
+    {
+      "id": "taos-2023",
+      "make": "Volkswagen",
+      "model": "Taos",
+      "year": 2023,
+      "pdf": "taos-2023.pdf"
+    }
+  ]
+}
+```
+
+Add an optional `variant` for vehicles with different engines or trims. Give each
+manual a unique ID and keep that ID tied to the same vehicle and variant. Relative
+PDF paths are resolved from the catalog file. The catalog and PDFs remain local.
+
+```bash
+uv run vehicle-specs catalog
+uv run vehicle-specs ingest --manual taos-2023
+uv run vehicle-specs retrieve "brake caliper torque" --manual taos-2023
+uv run vehicle-specs query "brake caliper torque" --manual taos-2023 --rerank
+```
+
+Build each manual once. Use `--rebuild` with ingestion after replacing its PDF.
+Each manual has its own Qdrant collection on the server or its own embedded
+index when running with local storage. In Streamlit, select the vehicle manual before searching. To build an
+index in Docker, use `docker compose --profile cli run --rm app ingest --manual
+taos-2023`. Compose skips automatic ingestion of the sample PDF when the catalog
+exists. Without a catalog, the default single manual workflow still works.
+
+### HTTP API and metrics
+
+Compose serves the API at [localhost:8080/docs](http://localhost:8080/docs).
+The API, CLI, and Streamlit use the same Python `QueryService`.
+
+```bash
+curl http://localhost:8080/v1/manuals
+curl -X POST http://localhost:8080/v1/query \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"Torque for the front brake caliper guide pin bolts"}'
+curl http://localhost:8080/metrics
+```
+
+Include `"manual_id": "taos-2023"` in the query body when using a catalog. Use
+`GET /health` for liveness and scrape `/metrics` for request counts, latency,
+in-flight queries, and validation outcomes. Metrics use fixed outcome labels.
+
+If a claim fails evidence validation, the pipeline tries once using a stricter
+prompt. A successful retry returns verified results with `validation: recovered`.
+If the retry cannot verify a claim, the response is `ambiguous` with
+`validation: unverified`, no specification claims, and manual passages for review.
+
+The evidence confidence score combines validation, the cited passage's ranking, and
+agreement from passages on distinct pages. It is a heuristic on a 0 to 1 scale.
+Responses without verified specification claims have confidence 0.
+
 ### Run the checks
 
 ```bash
 uv run pytest
-uv run ruff format --check src tests streamlit_app.py
-uv run ruff check src tests streamlit_app.py
+uv run ruff format --check src tests examples streamlit_app.py
+uv run ruff check src tests examples streamlit_app.py
 uv run mypy src
 docker compose config --quiet
 ```
 
-The current suite contains 112 passing tests.
+Tests tied to the reference manual run when that exact PDF is available at
+`docs/sample-service-manual 1.pdf`. The remaining tests run with repository
+fixtures. GitHub Actions runs Ruff, mypy, and pytest on pushes and pull requests.
 
 ## Evaluation results
 
-The supplied 852-page manual produced 637 structure-aware chunks, including 100
+The 852-page reference manual produced 637 structure-aware chunks, including 100
 table chunks. The evaluation set contains 30 manually verified questions: 29
 answerable cases and one unsupported case.
 
@@ -144,3 +311,27 @@ Detailed reports are available in
 
 These results describe the checked-in evaluation set and should not be treated
 as a general benchmark for every automotive manual.
+
+## Long-term goals
+
+- **OCR and diagram support.** Extract text from scanned pages and interpret figures
+  such as torque-sequence diagrams. Evaluate a layout parser such as Docling or
+  Surya, or a vision-language model, using a dedicated set of scans and diagrams.
+- **Multi-manual routing.** Build on explicit manual selection by detecting the
+  vehicle in the question, routing to the matching index, and comparing
+  specifications across vehicles.
+- **Cross-reference resolution.** Follow page references and phrases such as
+  "same as above" with retrieval that fetches the referenced passage and cites it.
+- **Production deployment.** Deploy on Kubernetes or a managed GPU service with
+  authentication, rate limiting, and a reindexing workflow with versioned indexes.
+- **Feedback loop.** Let users flag incorrect results in the UI. Review that
+  feedback before adding cases to the evaluation set or using it to fine-tune the
+  reranker.
+- **Unit conversion and normalization.** Support conversions between N·m and lb·ft
+  and between mm and inches. Show converted values alongside the original printed
+  value and unit so the citation remains verifiable.
+
+## License
+
+The project's original code is available under the [MIT License](LICENSE).
+Vehicle manuals and third-party material remain subject to their own terms.

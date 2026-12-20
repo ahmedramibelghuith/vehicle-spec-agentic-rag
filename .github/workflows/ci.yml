@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: latest-known
+          require-checksums: true
+      - run: uv sync --locked --all-groups
+      - run: uv run --locked ruff format --check src tests examples streamlit_app.py
+      - run: uv run --locked ruff check src tests examples streamlit_app.py
+      - run: uv run --locked mypy src
+      - run: uv run --locked pytest
+      - name: Check synthetic retrieval recall
+        run: |
+          uv run --locked python examples/create_demo_manual.py
+          uv run --locked vehicle-specs ingest \
+            --pdf artifacts/demo/synthetic-workshop.pdf \
+            --index-path artifacts/demo/qdrant \
+            --pages-path artifacts/demo/pages.jsonl \
+            --chunks-path artifacts/demo/chunks.jsonl \
+            --quality-path artifacts/demo/page_quality.jsonl
+          uv run --locked vehicle-specs evaluate \
+            --index-path artifacts/demo/qdrant --mode sparse \
+            --gold-path examples/demo_gold.jsonl \
+            --json-report artifacts/demo/evaluation.json \
+            --markdown-report artifacts/demo/evaluation.md \
+            --min-recall-at-5 1 --min-recall-at-10 1

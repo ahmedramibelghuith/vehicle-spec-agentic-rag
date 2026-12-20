@@ -78,6 +78,23 @@ EXTRACTION_PROMPT = ChatPromptTemplate.from_messages(
 )
 
 
+RETRY_PROMPT_VERSION = "1.4.0-retry.1"
+RETRY_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            SYSTEM_PROMPT
+            + "\nA previous extraction failed evidence validation. Start from the "
+            "original passages. Copy an exact row or prose excerpt that supports the "
+            "component, variant, value and unit together. Verify the citation fields "
+            "against that chunk. Omit uncertain results. Return not_found when none "
+            "remain.",
+        ),
+        ("human", "QUESTION:\n{query}\n\nRETRIEVED_EVIDENCE:\n{context}"),
+    ]
+)
+
+
 def format_retrieval_context(hits: Sequence[RetrievalHit]) -> str:
     """Render citation markers and text without losing chunk boundaries."""
     rendered: list[str] = []

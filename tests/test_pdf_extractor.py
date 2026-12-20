@@ -8,12 +8,9 @@ from vehicle_specs.pdf.extractor import (
     iter_clean_page_records,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_MANUAL = PROJECT_ROOT / "docs" / "sample-service-manual 1.pdf"
 
-
-def test_extracts_expected_front_brake_specification_page() -> None:
-    with pymupdf.open(SAMPLE_MANUAL) as document:
+def test_extracts_expected_front_brake_specification_page(sample_manual: Path) -> None:
+    with pymupdf.open(sample_manual) as document:
         record = extract_page(document.load_page(635))
 
     assert record.pdf_page == 636

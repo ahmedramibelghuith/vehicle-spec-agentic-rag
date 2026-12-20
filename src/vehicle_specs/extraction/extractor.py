@@ -11,7 +11,13 @@ from pydantic import SecretStr
 from vehicle_specs.retrieval import RetrievalHit
 
 from .models import CandidateExtraction, ExtractionDraft
-from .prompt import EXTRACTION_PROMPT, PROMPT_VERSION, format_retrieval_context
+from .prompt import (
+    EXTRACTION_PROMPT,
+    PROMPT_VERSION,
+    RETRY_PROMPT,
+    RETRY_PROMPT_VERSION,
+    format_retrieval_context,
+)
 
 
 class StructuredExtractor(Protocol):
@@ -38,6 +44,7 @@ class LangChainStructuredExtractor:
         structured_output_method: str | None = "json_schema",
         structured_output_strict: bool | None = None,
         max_attempts: int = 2,
+        strict_evidence: bool = False,
         _chain: Runnable[Any, Any] | None = None,
     ) -> None:
         if not model_name.strip():
@@ -46,7 +53,9 @@ class LangChainStructuredExtractor:
             raise ValueError("max_attempts must be positive")
 
         self.model_name = model_name.strip()
-        self.prompt_version = PROMPT_VERSION
+        self.prompt_version = (
+            RETRY_PROMPT_VERSION if strict_evidence else PROMPT_VERSION
+        )
 
         if _chain is None:
             if chat_model is None:
@@ -60,7 +69,8 @@ class LangChainStructuredExtractor:
                 ExtractionDraft,
                 **kwargs,
             )
-            _chain = EXTRACTION_PROMPT | structured_model
+            prompt = RETRY_PROMPT if strict_evidence else EXTRACTION_PROMPT
+            _chain = prompt | structured_model
         self._chain = _chain.with_retry(stop_after_attempt=max_attempts)
 
     def extract(
@@ -113,6 +123,7 @@ def create_openai_compatible_extractor(
     api_key: str | SecretStr,
     max_output_tokens: int = 2048,
     request_timeout_seconds: float = 180,
+    strict_evidence: bool = False,
 ) -> LangChainStructuredExtractor:
     """Create a deterministic extractor backed by an OpenAI-compatible server."""
     secret_key = api_key if isinstance(api_key, SecretStr) else SecretStr(api_key)
@@ -124,11 +135,13 @@ def create_openai_compatible_extractor(
         seed=42,
         max_completion_tokens=max_output_tokens,
         timeout=request_timeout_seconds,
-        max_retries=2,
+        max_retries=0 if strict_evidence else 2,
     )
     return LangChainStructuredExtractor(
         model,
         model_name=model_name,
         structured_output_method="json_schema",
         structured_output_strict=True,
+        max_attempts=1 if strict_evidence else 2,
+        strict_evidence=strict_evidence,
     )

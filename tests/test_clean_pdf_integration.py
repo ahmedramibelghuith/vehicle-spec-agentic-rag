@@ -7,12 +7,11 @@ from vehicle_specs.pdf.cleaner import clean_page_record
 from vehicle_specs.pdf.extractor import extract_clean_page, extract_page
 from vehicle_specs.pdf.tables import extract_specification_table_blocks
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_MANUAL = PROJECT_ROOT / "docs" / "sample-service-manual 1.pdf"
 
-
-def test_front_brake_page_is_clean_and_has_reconstructed_torque_rows() -> None:
-    with pymupdf.open(SAMPLE_MANUAL) as document:
+def test_front_brake_page_is_clean_and_has_reconstructed_torque_rows(
+    sample_manual: Path,
+) -> None:
+    with pymupdf.open(sample_manual) as document:
         page = document.load_page(635)
         table_blocks = extract_specification_table_blocks(page)
         record = extract_clean_page(page)
@@ -27,8 +26,10 @@ def test_front_brake_page_is_clean_and_has_reconstructed_torque_rows() -> None:
     assert record.raw_text.count("Brake caliper guide pin bolts") == 1
 
 
-def test_rear_brake_page_preserves_distinct_rear_torque_values() -> None:
-    with pymupdf.open(SAMPLE_MANUAL) as document:
+def test_rear_brake_page_preserves_distinct_rear_torque_values(
+    sample_manual: Path,
+) -> None:
+    with pymupdf.open(sample_manual) as document:
         record = extract_clean_page(document.load_page(651))
 
     assert "SECTION 206-04: Rear Disc Brake\nSPECIFICATIONS" in record.raw_text
@@ -36,8 +37,8 @@ def test_rear_brake_page_preserves_distinct_rear_torque_values() -> None:
     assert "| Brake caliper support bracket bolts | 150 | 111 | — |" in record.raw_text
 
 
-def test_uncertain_diagnostic_table_uses_raw_text_fallback() -> None:
-    with pymupdf.open(SAMPLE_MANUAL) as document:
+def test_uncertain_diagnostic_table_uses_raw_text_fallback(sample_manual: Path) -> None:
+    with pymupdf.open(sample_manual) as document:
         page = document.load_page(162)
         table_blocks = extract_specification_table_blocks(page)
         record = extract_clean_page(page)
@@ -48,30 +49,36 @@ def test_uncertain_diagnostic_table_uses_raw_text_fallback() -> None:
     assert not any(line.startswith("z ") for line in record.raw_text.splitlines())
 
 
-def test_prose_that_mentions_specification_is_not_mistaken_for_a_table_header() -> None:
-    with pymupdf.open(SAMPLE_MANUAL) as document:
+def test_prose_that_mentions_specification_is_not_mistaken_for_a_table_header(
+    sample_manual: Path,
+) -> None:
+    with pymupdf.open(sample_manual) as document:
         table_blocks = extract_specification_table_blocks(document.load_page(4))
 
     assert table_blocks == ()
 
 
-def test_hyphenated_unit_is_joined_without_dropping_the_hyphen() -> None:
-    with pymupdf.open(SAMPLE_MANUAL) as document:
+def test_hyphenated_unit_is_joined_without_dropping_the_hyphen(
+    sample_manual: Path,
+) -> None:
+    with pymupdf.open(sample_manual) as document:
         record = extract_clean_page(document.load_page(476))
 
     assert "Nm (lb-in) torque wrench" in record.raw_text
     assert "lb-\nin" not in record.raw_text
 
 
-def test_duplicate_heading_is_removed_conservatively() -> None:
-    with pymupdf.open(SAMPLE_MANUAL) as document:
+def test_duplicate_heading_is_removed_conservatively(sample_manual: Path) -> None:
+    with pymupdf.open(sample_manual) as document:
         record = extract_clean_page(document.load_page(3))
 
     assert record.raw_text.count("Symptom Chart — NVH") == 1
 
 
-def test_boilerplate_only_page_becomes_an_empty_page_record() -> None:
-    with pymupdf.open(SAMPLE_MANUAL) as document:
+def test_boilerplate_only_page_becomes_an_empty_page_record(
+    sample_manual: Path,
+) -> None:
+    with pymupdf.open(sample_manual) as document:
         record = extract_clean_page(document.load_page(636))
 
     assert record.pdf_page == 637
@@ -79,10 +86,12 @@ def test_boilerplate_only_page_becomes_an_empty_page_record() -> None:
     assert record.raw_text == ""
 
 
-def test_cleaner_invariants_hold_across_the_complete_manual() -> None:
+def test_cleaner_invariants_hold_across_the_complete_manual(
+    sample_manual: Path,
+) -> None:
     empty_pages: list[int] = []
 
-    with pymupdf.open(SAMPLE_MANUAL) as document:
+    with pymupdf.open(sample_manual) as document:
         for page in document:
             record = clean_page_record(extract_page(page))
             if not record.blocks:

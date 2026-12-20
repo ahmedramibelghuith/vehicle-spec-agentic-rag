@@ -162,3 +162,68 @@ def test_environment_settings_can_redirect_artifact_paths(
     monkeypatch.setenv("VEHICLE_SPECS_INDEX_PATH", str(redirected))
 
     assert cli.AppSettings().index_path == redirected
+
+
+def test_retrieve_selects_only_the_requested_manual_index(
+    monkeypatch, tmp_path: Path
+) -> None:
+    catalog_path = tmp_path / "manuals.json"
+    catalog_path.write_text(
+        json.dumps(
+            {
+                "manuals": [
+                    {
+                        "id": f"taos-{year}",
+                        "make": "Volkswagen",
+                        "model": "Taos",
+                        "year": year,
+                        "pdf": f"taos-{year}.pdf",
+                    }
+                    for year in (2023, 2024)
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("VEHICLE_SPECS_CATALOG_PATH", str(catalog_path))
+    monkeypatch.setenv("VEHICLE_SPECS_INDEX_PATH", str(tmp_path / "qdrant"))
+    opened: list[Path] = []
+
+    @contextmanager
+    def capture_index(config):
+        opened.append(config.path)
+        yield object()
+
+    monkeypatch.setattr(cli, "open_index", capture_index)
+    monkeypatch.setattr(cli, "VehicleSpecRetriever", FakeRetriever)
+
+    result = runner.invoke(
+        cli.app, ["retrieve", "guide pin torque", "--manual", "taos-2024"]
+    )
+    unknown = runner.invoke(
+        cli.app, ["retrieve", "guide pin torque", "--manual", "taos-2025"]
+    )
+
+    assert result.exit_code == 0
+    assert unknown.exit_code == 2
+    assert opened == [tmp_path / "qdrant-manuals" / "taos-2024"]
+
+    monkeypatch.setenv("VEHICLE_SPECS_QDRANT_URL", "http://localhost:6333")
+    opened_collections: list[str] = []
+
+    @contextmanager
+    def capture_collection(config):
+        assert config.url == "http://localhost:6333"
+        opened_collections.append(config.collection_name)
+        yield object()
+
+    monkeypatch.setattr(cli, "open_index", capture_collection)
+    for year in (2023, 2024):
+        remote = runner.invoke(
+            cli.app, ["retrieve", "guide pin torque", "--manual", f"taos-{year}"]
+        )
+        assert remote.exit_code == 0
+    assert opened_collections == [
+        "vehicle_specs__taos-2023",
+        "vehicle_specs__taos-2024",
+    ]

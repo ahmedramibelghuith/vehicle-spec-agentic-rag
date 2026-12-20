@@ -154,9 +154,51 @@ class CandidateExtraction(ExtractionDraft):
         return self
 
 
-class ExtractionResponse(CandidateExtraction):
-    """Validated public response with reproducibility metadata."""
+class RetrievedEvidence(BaseModel):
+    """Unverified manual passages supplied for review after abstention."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    chunk_id: str
+    source: str
+    pdf_pages: tuple[int, ...]
+    section_id: str | None
+    text: str
+
+
+class ExtractionResponse(ExtractionDraft):
+    """Public response with evidence, confidence, and reproducibility metadata."""
 
     model_name: str = Field(min_length=1)
     prompt_version: str = Field(min_length=1)
     pipeline_version: str = Field(min_length=1)
+    confidence: float = Field(default=0.0, ge=0, le=1)
+    validation: Literal["passed", "recovered", "unverified", "not_applicable"] = (
+        "not_applicable"
+    )
+    retrieved_evidence: tuple[RetrievedEvidence, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_public_response(self) -> Self:
+        if self.validation == "unverified":
+            if (
+                self.status != "ambiguous"
+                or self.results
+                or self.clarification is None
+                or not self.retrieved_evidence
+                or self.confidence != 0
+            ):
+                raise ValueError(
+                    "unverified responses require only evidence and clarification"
+                )
+        else:
+            CandidateExtraction(
+                status=self.status,
+                results=self.results,
+                clarification=self.clarification,
+            )
+            if self.retrieved_evidence:
+                raise ValueError(
+                    "raw evidence is only included with unverified responses"
+                )
+        return self

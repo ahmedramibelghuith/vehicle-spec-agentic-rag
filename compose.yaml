@@ -10,12 +10,36 @@ x-app-service: &app-service
     VEHICLE_SPECS_LLM_MODEL: ${VLLM_MODEL:-RedHatAI/Qwen3.5-4B-quantized.w4a16}
     VEHICLE_SPECS_LLM_BASE_URL: http://vllm:8000/v1
     VEHICLE_SPECS_LLM_API_KEY: ${VLLM_API_KEY:-local-vllm}
+    VEHICLE_SPECS_QDRANT_URL: http://qdrant:6333
+    VEHICLE_SPECS_PDF_PATH: ${VEHICLE_SPECS_PDF_PATH:-docs/sample-service-manual 1.pdf}
     VEHICLE_SPECS_MODEL_CACHE_PATH: /app/artifacts/models
   volumes:
     - ./docs:/app/docs:ro
     - ./artifacts:/app/artifacts
 
 services:
+  qdrant:
+    image: ${QDRANT_IMAGE:-qdrant/qdrant:v1.19.0}
+    init: true
+    ports:
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
+    volumes:
+      - qdrant-storage:/qdrant/storage
+    healthcheck:
+      test:
+        - CMD
+        - /bin/bash
+        - -ec
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/6333;
+          printf 'GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3;
+          read -r response <&3;
+          [[ "$$response" == HTTP/*" 200 "* ]]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
   vllm:
     image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0}
     init: true
@@ -40,7 +64,7 @@ services:
       - --max-model-len
       - ${VLLM_MAX_MODEL_LEN:-8192}
       - --max-num-seqs
-      - "1"
+      - ${VLLM_MAX_NUM_SEQS:-4}
       - --gpu-memory-utilization
       - ${VLLM_GPU_MEMORY_UTILIZATION:-0.90}
       - --language-model-only
@@ -74,17 +98,49 @@ services:
 
   indexer:
     <<: *app-service
+    depends_on:
+      qdrant:
+        condition: service_healthy
     entrypoint: [/bin/sh, -c]
     command:
       - >-
+        test -f docs/manuals.local.json ||
         vehicle-specs index-status >/dev/null 2>&1 ||
         exec vehicle-specs ingest --rebuild
     restart: "no"
 
   app:
     <<: *app-service
+    depends_on:
+      qdrant:
+        condition: service_healthy
     profiles: [cli]
     command: [--help]
+
+  api:
+    <<: *app-service
+    depends_on:
+      indexer:
+        condition: service_completed_successfully
+      vllm:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    entrypoint: [uvicorn]
+    command: [vehicle_specs.api:app, --host, 0.0.0.0, --port, "8080"]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    restart: unless-stopped
 
   ui:
     <<: *app-service
@@ -119,5 +175,6 @@ services:
         max-file: "3"
 
 volumes:
+  qdrant-storage:
   huggingface-cache:
   vllm-cache:

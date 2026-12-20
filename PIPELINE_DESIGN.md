@@ -50,8 +50,10 @@ Each chunk receives two local search representations:
 - **Dense embedding:** finds similar meaning when the wording differs.
 - **Sparse BM25 embedding:** finds exact terms, identifiers, and numbers.
 
-Both are stored in a persistent local Qdrant index. The index also stores its
-model and pipeline versions so incompatible indexes are not opened by mistake.
+Both are stored in persistent Qdrant collections. Compose runs Qdrant as a
+shared service, and each catalog manual gets its own collection. The CLI can
+also use embedded Qdrant for local workflows. Each collection records the model
+and pipeline versions used to build it.
 
 ### 4. Retrieve evidence
 
@@ -86,9 +88,12 @@ retrieved chunks. The cited chunk must exist, the page and section must match,
 the evidence must be copied from that chunk, and every returned value and unit
 must occur in the evidence.
 
-Unsupported output fails validation instead of being returned. If several valid
-specifications match an unclear question, the result is `ambiguous` and includes
-a clarification question.
+On validation failure, the extractor retries once with a stricter evidence
+prompt. If it still has no verified claim, the request returns an ambiguous
+response with original passages and a clarification question. Several validated
+matches also return an ambiguous response, with the verified options included.
+Evidence confidence combines the citation's ranking, independent corroborating
+passages, and the validation outcome.
 
 ## Why this design
 
@@ -98,8 +103,8 @@ a clarification question.
 - The LLM performs structured extraction, while normal Python code handles PDF
   cleanup and evidence checks that should be deterministic.
 - All models and storage run locally; no external API is required.
-- The CLI and Streamlit UI call the same pipeline, so they return the same
-  validated result.
+- The CLI, Streamlit UI, and FastAPI endpoint share QueryService. The API
+  exposes Prometheus counters, latency, and in-flight requests.
 
 ## Evaluation process
 
@@ -186,5 +191,5 @@ The LLM run requires the vLLM container. Detailed checked-in results are in
 
 The perfect end-to-end score applies only to this finite gold set, not to every
 service manual. The next useful checks would be more manuals, harder negative
-questions, and OCR evaluation for scanned pages. A server-hosted vector store
-would also be needed for concurrent production workers.
+questions, and OCR evaluation for scanned pages. Compose uses a shared Qdrant server. The query service releases retrieval
+resources before inference, and vLLM batches concurrent requests.
