@@ -1,0 +1,28 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+.env
+.env.*
+!.env.example
+
+# Generated retrieval artifacts and model caches
+artifacts/*
+!artifacts/.gitkeep
+.tools/
+*.ses
+
+# Supplied assignment inputs are kept locally, not packaged in the repository
+docs/*.pdf
+
+# Windows download metadata and local tool caches
+*:Zone.Identifier
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
