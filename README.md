@@ -53,6 +53,12 @@ flowchart TB
     class Result mint
 ```
 
+The overview below also shows the optional
+[official-source search](#find-official-sources-for-a-missing-manual) for vehicles
+without an indexed manual.
+
+![Two paths: a local manual question goes through Qdrant, then vLLM and a validator, to a cited specification; without an indexed manual, OpenAI web search returns official source links for review](docs/architecture-overview.jpg)
+
 See the [design notes](PIPELINE_DESIGN.md) and
 [alternative architecture views](docs/architecture-views.md).
 
