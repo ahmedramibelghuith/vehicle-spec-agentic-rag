@@ -59,6 +59,7 @@ _CLAUSE_NOISE = _COMPONENT_NOISE | {
     "again",
     "apply",
     "are",
+    "but",
     "final",
     "finally",
     "must",
@@ -137,7 +138,39 @@ _PART_LIKE = re.compile(
 )
 _SEGMENT_BREAK = re.compile(r"\s+[\u2014\u2013]\s+|;|<br\s*/?>")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z])|(?<=;)\s+")
-_PROHIBITION = re.compile(r"\b(?:do\s+not|don['\u2019]t|must\s+not|never)\b", re.I)
+_NEGATION = re.compile(
+    r"\b(?:(?:do|does|did|must|should|shall|may|can|could|would|will|need)\s+not"
+    r"|(?:do|does|did|must|should|ca|could|would|wo|need)n['\u2019]t"
+    r"|cannot|never|avoid(?:ing)?|refrain(?:ing)?\s+from|under\s+no\s+circumstances"
+    r"|prohibited|forbidden"
+    r"|(?:is|are|was|were)(?:\s+not|n['\u2019]t)\s+"
+    r"(?:to|the|tighten\w*|torqued?|recommended|permitted|allowed|acceptable)"
+    r"|not\s+to\s+(?:be|exceed|tighten|torque|apply|use|fill))\b"
+    # ``Do not, under any circumstances, tighten``
+    r"(?:\s*,[^,]*,)?"
+)
+_NEGATED_VALUE = re.compile(
+    r"\b(?:not|rather\s+than|instead\s+of)\s+(?:(?:at|to|with)\s+)?\(?$"
+)
+_REJECTED_VALUE = re.compile(
+    r"(?:(?!\band\b)(?:[^,;:]|,(?=\d)))*?\b(?:"
+    r"(?:is|are)(?:\s+not|n['\u2019]t)\s+"
+    r"(?:the|to\s+be|allowed|permitted|acceptable|recommended|correct)"
+    r"|(?:is|are)\s+(?:prohibited|forbidden|incorrect|wrong)"
+    r"|(?:(?:must|should|shall|may|can)\s+(?:not|never)|cannot)\s+be\s+"
+    r"(?:used|applied|exceeded))\b"
+)
+# An affirmative instruction that follows a negated one in the same sentence.
+_NEGATION_END = re.compile(
+    r",\s*(?:(?:and|then|always|instead)\s+)*"
+    r"(?:re)?(?:tighten|torque|apply|install|use|set|fill|replace|adjust|add)\b"
+    r"(?!\s*(?:,|or\b|and\b))"
+    r"|\bbut\b|\bother\s+than\b"
+    r"|\b(?:until|unless|before|without)\b.*\b(?:tighten|torqu|fill)(?:ed|ing)\b"
+    r"|^\s+(?:be\s+)?re-?us(?:e|ed|ing)\b(?!\s+and\b)(?!.*\bor\b)"
+)
+_CONDITION = re.compile(r"\b(?:if|when|where|that|which)\b[^,;:]*$")
+_OPEN_LINE = re.compile(r"(?:\b(?:a|an|and|be|for|not|of|or|the|to|with)|,)$", re.I)
 _LIST_ITEM = re.compile(r"(?:[-•*]|\d+[.)]|\(?[a-z][.)])\s+", re.IGNORECASE)
 
 
@@ -302,6 +335,14 @@ def _row_issues(
             ):
                 continue
             issues: set[GroundingIssue] = set()
+            printed = _normalize(segment)
+            value = re.search(
+                _value_pattern(result.value, has_unit=result.unit is not None), printed
+            )
+            if value and _is_negated(
+                printed[: value.start()], printed[value.start() :]
+            ):
+                issues.add("negated_claim")
             if not _measurement_in_cell(
                 segment, result.value, result.unit, headers[column]
             ):
@@ -332,6 +373,8 @@ def _row_issues(
 class _Statement:
     text: str
     lead: str = ""
+    # Unfinished text before this statement, such as ``Do not:`` or a wrapped line.
+    opening: str = ""
 
 
 def _prose_lines(text: str) -> list[str]:
@@ -356,18 +399,44 @@ def _names_something(text: str) -> bool:
     return any(not word.isdigit() for word in words)
 
 
+def _unfinished(text: str) -> str:
+    """Return the last sentence when it continues on the next line."""
+    sentence = _SENTENCE_BREAK.split(text.strip())[-1]
+    return "" if sentence.endswith((".", "!", "?", ";")) else sentence
+
+
+def _is_negated(before: str, measured: str) -> bool:
+    """Return whether the words around a measurement forbid or deny it."""
+    before = _normalize(before) + " "
+    if _NEGATED_VALUE.search(before) or _REJECTED_VALUE.match(_normalize(measured)):
+        return True
+    for negation in _NEGATION.finditer(before):
+        scope = before[negation.end() :]
+        # ``If the marks do not align, ...`` only negates the condition.
+        if _CONDITION.search(before[: negation.start()]) and re.search("[,:]", scope):
+            continue
+        if not _NEGATION_END.search(scope):
+            return True
+    return False
+
+
 def _statements(text: str) -> list[_Statement]:
     """Split prose into sentences and list items, keeping a list's lead-in."""
     statements: list[_Statement] = []
-    lead = previous = ""
+    lead = previous = unfinished = ""
     for line in _prose_lines(text):
+        wrapped = not _LIST_ITEM.match(line) and (
+            line[0].islower() or line[0].isdigit() or bool(_OPEN_LINE.search(previous))
+        )
         if previous.endswith(":") or not _names_something(line):
             lead = lead if lead and _LIST_ITEM.match(previous) else previous
         elif not (lead and _LIST_ITEM.match(line)):
             lead = ""
-        statements.extend(
-            _Statement(part, lead) for part in _SENTENCE_BREAK.split(line) if part
-        )
+        opening = unfinished if wrapped else _unfinished(lead)
+        for part in filter(None, _SENTENCE_BREAK.split(line)):
+            statements.append(_Statement(part, lead, opening))
+            unfinished = _unfinished(f"{opening} {part}")
+            opening = ""
         previous = line
     return statements
 
@@ -452,18 +521,21 @@ def _measurement_groups(
 
 def _clauses(
     statement: _Statement, result: SpecificationResult
-) -> list[tuple[str, list[str]]]:
-    """Pair each value with the words describing it, not a neighbouring value."""
+) -> list[tuple[int, str, list[str]]]:
+    """Pair each value and its position with the words describing it."""
     text = _normalize(statement.text)
     groups = _measurement_groups(text, result)
     if len(groups) < 2:
         words = _token_list(text)
         if not _names_something(text):
             words = _token_list(statement.lead) + words
-        return [(text, words)]
+        value = _value_pattern(result.value, has_unit=result.unit is not None)
+        match = re.search(value, text)
+        start = groups[0][0] if groups else match.start() if match else 0
+        return [(start, text, words)]
 
     value_first = not _names_something(text[: groups[0][0]]) and not statement.lead
-    clauses: list[tuple[str, list[str]]] = []
+    clauses: list[tuple[int, str, list[str]]] = []
     inherited = _token_list(statement.lead)
     for index, (start, end) in enumerate(groups):
         if value_first:
@@ -475,7 +547,7 @@ def _clauses(
         if not _names_something(description):
             words = [word for word in inherited if word not in _AXES] + words
         inherited = words
-        clauses.append((text[start:end], words))
+        clauses.append((start, text[start:end], words))
     return clauses
 
 
@@ -484,14 +556,12 @@ def _clause_issues(
 ) -> list[set[GroundingIssue]]:
     candidates: list[set[GroundingIssue]] = []
     scope = context | _tokens(statement.lead)
-    clauses = _clauses(statement, result)
-    for measured, words in clauses:
+    text = _normalize(statement.text)
+    for start, measured, words in _clauses(statement, result):
         if not contains_value(measured, result.value, has_unit=result.unit is not None):
             continue
         issues: set[GroundingIssue] = set()
-        if _PROHIBITION.search(" ".join(words)) or (
-            len(clauses) == 1 and _PROHIBITION.search(statement.text)
-        ):
+        if _is_negated(f"{statement.opening} {text[:start]}", text[start:]):
             issues.add("negated_claim")
         claims = [(result.value, result.unit)] + [
             (alternate.value, alternate.unit) for alternate in result.alternate_values

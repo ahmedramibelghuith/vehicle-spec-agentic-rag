@@ -293,6 +293,68 @@ def test_adjacent_warning_does_not_invalidate_positive_spec() -> None:
     assert not codes(candidate, make_hit(text))
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The hub nut should not be tightened to 250 Nm.",
+        "The hub nut cannot be tightened to 250 Nm.",
+        "The hub nut can't be tightened to 250 Nm.",
+        "Don\u2019t tighten the hub nut to 250 Nm.",
+        "The hub nut is not to be tightened to 250 Nm.",
+        "Avoid tightening the hub nut to 250 Nm.",
+        "Under no circumstances tighten the hub nut to 250 Nm.",
+        "Do not, under any circumstances, tighten the hub nut to 250 Nm.",
+        "It is forbidden to tighten the hub nut to 250 Nm.",
+        "Do not exceed 250 Nm on the hub nut.",
+        "The hub nut torque is not 250 Nm.",
+        "Tighten the hub nut to 200 Nm, not 250 Nm.",
+        "Tighten the hub nut to 200 Nm instead of 250 Nm.",
+        "250 Nm is not the hub nut torque.",
+        "250 Nm for the hub nut is not allowed.",
+        "Do not tighten the caliper bolt to 37 Nm or the hub nut to 250 Nm.",
+        "Do not loosen, tighten, or torque the hub nut to 250 Nm.",
+        "Do not reuse the washer or tighten the hub nut to 250 Nm.",
+        "When servicing, do not tighten the hub nut to 250 Nm.",
+        "Do not:\n- Tighten the caliper bolt to 37 Nm\n- Tighten the hub nut to 250 Nm",
+        "Do not tighten the hub nut\nto 250 Nm.",
+        "Do not tighten the\nhub nut to 250 Nm.",
+    ],
+)
+def test_negated_wording_is_rejected(text: str) -> None:
+    candidate = claim("hub nut", "250", evidence=text)
+    assert "negated_claim" in codes(candidate, make_hit(text))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Do not reuse the hub nut; tighten the new hub nut to 250 Nm.",
+        "Do not reuse the hub nut, and tighten the new hub nut to 250 Nm.",
+        "Do not use air tools, then tighten the hub nut to 250 Nm.",
+        "If the marks do not align, tighten the hub nut to 250 Nm.",
+        "If the marks do not align:\n- Tighten the hub nut to 250 Nm",
+        "Do not drive the vehicle until the hub nut is tightened to 250 Nm.",
+        "Do not lower the vehicle without tightening the hub nut to 250 Nm.",
+        "Do not tighten the hub nut to 200 Nm but to 250 Nm.",
+        "Tighten the hub nut to 250 Nm, not 200 Nm.",
+        "Tighten the hub nut to 250 Nm and do not reuse the cotter pin.",
+        "Tighten the hub nut to 250 Nm. The hub nut must not be reused.",
+        "Do not reuse the cotter pin.\nTighten the hub nut to 250 Nm.",
+        "Do not reuse the cotter pin\nTighten the hub nut to 250 Nm.",
+        "Hub nut, vehicles not equipped with ABS: 250 Nm.",
+    ],
+)
+def test_unrelated_negation_keeps_a_valid_spec(text: str) -> None:
+    candidate = claim("hub nut", "250", evidence=text)
+    assert not codes(candidate, make_hit(text))
+
+
+def test_negated_table_cell_is_rejected() -> None:
+    row = "| Hub nut | Do not tighten to 250 Nm |"
+    hit = make_hit(f"| Item | Instruction |\n| --- | --- |\n{row}")
+    assert codes(claim("Hub nut", "250", evidence=row), hit) == {"negated_claim"}
+
+
 def test_quote_must_be_on_the_cited_page() -> None:
     page_one = "Tighten the demo nut to 17 Nm."
     page_two = "Tighten the demo clip to 23 Nm."
