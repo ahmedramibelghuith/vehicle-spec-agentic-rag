@@ -14,6 +14,19 @@ evaluation set.
 See [`PIPELINE_DESIGN.md`](PIPELINE_DESIGN.md) for the design and evaluation
 method.
 
+## Demo
+
+[![Demo of the Streamlit app answering five questions with cited evidence](docs/demo/vehicle-spec-demo.gif)](docs/demo/vehicle-spec-demo.mp4)
+
+Five live searches in the Streamlit UI: a torque value, a capacity, a part
+number, an ambiguous question, and a question the manual does not cover. Select
+the preview to open the [full-quality video](docs/demo/vehicle-spec-demo.mp4).
+
+The recording uses the [synthetic manual](#try-the-synthetic-demo), so its values
+are invented. It ran `qwen3:4b-instruct` through Ollama on a 4 GB laptop GPU
+instead of the default vLLM setup. Answers took 17 to 60 seconds, and the waits
+are sped up.
+
 ## Architecture
 
 ```mermaid
