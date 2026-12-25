@@ -1,5 +1,7 @@
 # Vehicle Specification Extraction
 
+**English** | [Français](README.fr.md)
+
 [![CI](https://github.com/ahmedramibelghuith/vehicle-spec-agentic-rag/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ahmedramibelghuith/vehicle-spec-agentic-rag/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-64748b)](LICENSE)
 
